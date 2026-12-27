@@ -2,6 +2,7 @@
 /* Copyright(c) 2020 - 2023 Allwinner Technology Co.,Ltd. All rights reserved. */
 #define pr_fmt(x) KBUILD_MODNAME ": " x "\n"
 
+#include <linux/of.h>
 #include "axp2202_charger.h"
 
 struct axp2202_usb_power {
@@ -11,6 +12,9 @@ struct axp2202_usb_power {
 	struct power_supply       *usb_supply;
 	struct axp_config_info  dts_info;
 	struct delayed_work        usb_supply_mon;
+	bool                       debounce_vbus;
+	int                        vbus_online;
+	int                        vbus_sample;
 
 	/* power debugfs */
 	struct sunxi_power_debug_data	*debug;
@@ -48,43 +52,31 @@ static int axp2202_get_vbus_vol(struct power_supply *ps,
 	return 0;
 }
 
+static int axp2202_read_vbus(struct axp2202_usb_power *usb_power)
+{
+	unsigned int data;
+	int ret;
+
+	ret = regmap_read(usb_power->regmap, AXP2202_COMM_STAT0, &data);
+	if (ret < 0)
+		return ret;
+
+	return !!(data & AXP2202_MASK_VBUS_STAT);
+}
+
 static int axp2202_get_vbus_online(struct power_supply *ps,
 				   union power_supply_propval *val)
 {
 	struct axp2202_usb_power *usb_power = power_supply_get_drvdata(ps);
-	struct regmap *regmap = usb_power->regmap;
+	int online = READ_ONCE(usb_power->vbus_online);
 
-	unsigned int data;
-	int ret = 0;
+	if (online < 0)
+		online = axp2202_read_vbus(usb_power);
+	if (online < 0)
+		return online;
 
-	ret = regmap_read(regmap, AXP2202_COMM_STAT0, &data);
-	if (ret < 0)
-		return ret;
-
-	if (data & AXP2202_MASK_VBUS_STAT)
-		val->intval = 1;
-	else
-		val->intval = 0;
-
-	return ret;
-}
-
-static int axp2202_get_vbus_state(struct power_supply *ps,
-				   union power_supply_propval *val)
-{
-	struct axp2202_usb_power *usb_power = power_supply_get_drvdata(ps);
-	struct regmap *regmap = usb_power->regmap;
-	unsigned int data;
-	int ret = 0;
-
-	ret = regmap_read(regmap, AXP2202_COMM_STAT0, &data);
-	if (ret < 0)
-		return ret;
-
-	/* vbus is good when vbus state set */
-	val->intval = !!(data & AXP2202_MASK_VBUS_STAT);
-
-	return ret;
+	val->intval = online;
+	return 0;
 }
 
 static int axp2202_get_iin_limit(struct power_supply *ps,
@@ -213,10 +205,8 @@ static int axp2202_usb_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
-		ret = axp2202_get_vbus_online(psy, val);
-		break;
 	case POWER_SUPPLY_PROP_PRESENT:
-		ret = axp2202_get_vbus_state(psy, val);
+		ret = axp2202_get_vbus_online(psy, val);
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 		ret = axp2202_get_vbus_vol(psy, val);
@@ -300,6 +290,9 @@ static irqreturn_t axp2202_irq_handler_usb_in(int irq, void *data)
 {
 	struct axp2202_usb_power *usb_power = data;
 
+	if (usb_power->debounce_vbus)
+		return IRQ_HANDLED;
+
 	mdelay(20);
 	SUNXI_POWER_LOG_INFO(usb_power->debug, "Vbus status in");
 	atomic_notifier_call_chain(&usb_power_notifier_list, 1, NULL);
@@ -311,6 +304,9 @@ static irqreturn_t axp2202_irq_handler_usb_in(int irq, void *data)
 static irqreturn_t axp2202_irq_handler_usb_out(int irq, void *data)
 {
 	struct axp2202_usb_power *usb_power = data;
+
+	if (usb_power->debounce_vbus)
+		return IRQ_HANDLED;
 
 	SUNXI_POWER_LOG_INFO(usb_power->debug, "Vbus status out");
 	atomic_notifier_call_chain(&usb_power_notifier_list, 1, NULL);
@@ -336,6 +332,25 @@ static void axp2202_usb_power_monitor(struct work_struct *work)
 {
 	struct axp2202_usb_power *usb_power =
 		container_of(work, typeof(*usb_power), usb_supply_mon.work);
+
+	/*
+	 * On V20 with the USB host powered from VMID, a disconnected
+	 * charger can generate repeated VBUS edges. Keep the wake IRQs,
+	 * but avoid spinning for 20 ms in the shared PMIC IRQ thread.
+	 * Insertion may also settle without a final edge. Reuse the
+	 * periodic check and require two consecutive valid samples.
+	 */
+	if (usb_power->debounce_vbus) {
+		int online = axp2202_read_vbus(usb_power);
+
+		if (online >= 0 && online == usb_power->vbus_sample &&
+		    online != READ_ONCE(usb_power->vbus_online)) {
+			WRITE_ONCE(usb_power->vbus_online, online);
+			atomic_notifier_call_chain(&usb_power_notifier_list, 1, NULL);
+			power_supply_changed(usb_power->usb_supply);
+		}
+		usb_power->vbus_sample = online;
+	}
 
 	schedule_delayed_work(&usb_power->usb_supply_mon, msecs_to_jiffies(500));
 }
@@ -446,6 +461,9 @@ static int axp2202_usb_probe(struct platform_device *pdev)
 
 	/* parse device tree and set register */
 	axp2202_usb_parse_device_tree(usb_power);
+	usb_power->debounce_vbus = of_machine_is_compatible("powkiddy,v20");
+	usb_power->vbus_sample = -1;
+	usb_power->vbus_online = -1;
 
 	psy_cfg.of_node = pdev->dev.of_node;
 	psy_cfg.drv_data = usb_power;
@@ -561,6 +579,7 @@ static int axp2202_usb_suspend(struct platform_device *p, pm_message_t state)
 	axp2202_usb_virq_dts_set(usb_power, false);
 
 	cancel_delayed_work_sync(&usb_power->usb_supply_mon);
+	usb_power->vbus_sample = -1;
 
 	return 0;
 }
