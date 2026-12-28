@@ -16,6 +16,7 @@
 #define SUNXI_MODNAME		"sound-mach"
 #include "snd_sunxi_log.h"
 #include <linux/module.h>
+#include <linux/of.h>
 #include <sound/soc.h>
 #include <sound/jack.h>
 
@@ -889,6 +890,15 @@ err:
 }
 #endif
 
+static bool simple_soc_early_jack(struct asoc_simple_priv *priv)
+{
+	/* The Powkiddy codec needs the jack object and method at component probe. */
+	return IS_ENABLED(CONFIG_SND_SOC_SUNXI_SUN50IW10_CODEC) &&
+	       priv->jack_support == JACK_DET_CODEC &&
+	       (of_machine_is_compatible("powkiddy,v20") ||
+		of_machine_is_compatible("powkiddy,v90s"));
+}
+
 static int simple_soc_probe(struct snd_soc_card *card)
 {
 	struct asoc_simple_priv *priv = snd_soc_card_get_drvdata(card);
@@ -931,6 +941,9 @@ static int simple_soc_probe(struct snd_soc_card *card)
 		return ret;
 	}
 
+	if (simple_soc_early_jack(priv))
+		return snd_sunxi_jack_register(card, priv->jack_support);
+
 	return 0;
 }
 
@@ -944,7 +957,7 @@ static int simple_soc_late_probe(struct snd_soc_card *card)
 		return -1;
 	}
 
-	if (priv->jack_support) {
+	if (priv->jack_support && !simple_soc_early_jack(priv)) {
 		ret = snd_sunxi_jack_register(card, priv->jack_support);
 		if (ret < 0) {
 			SND_LOG_ERR("jack init failed\n");

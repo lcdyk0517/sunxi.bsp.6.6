@@ -720,6 +720,12 @@ static void sunxi_hpout_global_switch(struct sunxi_codec *codec, bool enable)
 
 static void sunxi_spk_global_switch(struct sunxi_codec *codec, bool enable)
 {
+	/* Opening a new stream must not unmute the PA with a plug present. */
+	enum JACK_INSERT_STA state = READ_ONCE(codec->jack_codec_priv.insert_sta);
+
+	if (state == JACK_INSERT_IN || state == JACK_INSERT_ING)
+		enable = false;
+
 	if (enable)
 		snd_sunxi_pa_pin_enable(codec->pa_cfg, codec->pa_pin_max);
 	else
@@ -1796,6 +1802,8 @@ static void sunxi_codec_component_remove(struct snd_soc_component *component)
 
 	SND_LOG_DEBUG("\n");
 
+	snd_sunxi_jack_exit(&sunxi_jack_port);
+
 	mutex_destroy(&codec->audio_sta.acf_mutex);
 	mutex_destroy(&codec->audio_sta.apf_mutex);
 
@@ -1803,8 +1811,6 @@ static void sunxi_codec_component_remove(struct snd_soc_component *component)
 		sunxi_rx_sync_unregister_cb(dts->rx_sync_domain, dts->rx_sync_id);
 
 	snd_sunxi_pa_pin_remove(codec->pa_cfg, codec->pa_pin_max);
-
-	snd_sunxi_jack_exit(&sunxi_jack_port);
 }
 
 static int sunxi_codec_component_suspend(struct snd_soc_component *component)

@@ -95,17 +95,6 @@
 	};
 };
 
-/* USB0 needs the VMID boost supply. Enabling drivevbus as well
- * closes the AXP2202 reverse path and masks charger reinsertion.
- */
-&ehci0 {
-	drvvbus-supply = <&reg_vmid>;
-};
-
-&ohci0 {
-	drvvbus-supply = <&reg_vmid>;
-};
-
 /* External WLAN uses USB. */
 &sdc1 {
 	status = "disabled";

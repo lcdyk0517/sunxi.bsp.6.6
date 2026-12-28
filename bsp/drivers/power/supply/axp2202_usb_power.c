@@ -334,7 +334,7 @@ static void axp2202_usb_power_monitor(struct work_struct *work)
 		container_of(work, typeof(*usb_power), usb_supply_mon.work);
 
 	/*
-	 * On V20 with the USB host powered from VMID, a disconnected
+	 * On Powkiddy V20 and V90S, a disconnected
 	 * charger can generate repeated VBUS edges. Keep the wake IRQs,
 	 * but avoid spinning for 20 ms in the shared PMIC IRQ thread.
 	 * Insertion may also settle without a final edge. Reuse the
@@ -461,7 +461,8 @@ static int axp2202_usb_probe(struct platform_device *pdev)
 
 	/* parse device tree and set register */
 	axp2202_usb_parse_device_tree(usb_power);
-	usb_power->debounce_vbus = of_machine_is_compatible("powkiddy,v20");
+	usb_power->debounce_vbus = of_machine_is_compatible("powkiddy,v20") ||
+				   of_machine_is_compatible("powkiddy,v90s");
 	usb_power->vbus_sample = -1;
 	usb_power->vbus_online = -1;
 

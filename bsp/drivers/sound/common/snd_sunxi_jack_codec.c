@@ -14,6 +14,7 @@
 #define SUNXI_MODNAME		"sound-jack"
 #include "snd_sunxi_log.h"
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/input.h>
 #include <sound/soc.h>
 #include <sound/jack.h>
@@ -457,7 +458,15 @@ int snd_sunxi_jack_codec_init(void *jack_data)
 		return -ENODEV;
 	}
 
-	ret = request_irq(sunxi_jack.jack_irq, jack_interrupt, IRQF_TRIGGER_NONE, "jack irq", NULL);
+	/* The Powkiddy half-insert handler can synchronously cancel PA work. */
+	if (IS_ENABLED(CONFIG_SND_SOC_SUNXI_SUN50IW10_CODEC) &&
+	    (of_machine_is_compatible("powkiddy,v20") ||
+	     of_machine_is_compatible("powkiddy,v90s")))
+		ret = request_threaded_irq(sunxi_jack.jack_irq, NULL, jack_interrupt,
+					   IRQF_ONESHOT, "jack irq", NULL);
+	else
+		ret = request_irq(sunxi_jack.jack_irq, jack_interrupt, IRQF_TRIGGER_NONE,
+				  "jack irq", NULL);
 	if (ret < 0) {
 		SND_LOG_ERR("request_irq failed\n");
 		return -1;

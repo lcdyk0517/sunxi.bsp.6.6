@@ -3720,6 +3720,23 @@ static void axp2202_dts_parse(struct sunxi_power_dev *axp20x)
 	struct device_node *node = axp20x->dev->of_node;
 	struct regmap *map = axp20x->regmap;
 	u32 val, tempval;
+	int ret;
+
+	/*
+	 * Some boards power the host independently. Drop the unused boost
+	 * before registering consumers to avoid 30 seconds of interference
+	 * until regulator cleanup. Preserve Type-C and active VBUS outputs.
+	 */
+	if (of_property_read_bool(node, "x-powers,disable-vmid-at-boot")) {
+		ret = regmap_read(map, AXP2202_VBUS_TYPE, &val);
+		if (!ret && val) {
+			ret = regmap_read(map, AXP2202_RBFET_CTRL, &val);
+			if (!ret && !(val & BIT(0)))
+				ret = regmap_clear_bits(map, AXP2202_MODULE_EN, BIT(4));
+		}
+		if (ret)
+			dev_warn(axp20x->dev, "Cannot initialize VMID: %d\n", ret);
+	}
 
 	/* init powerok reset function */
 	if (of_property_read_u32(node, "pmu_powerok_noreset", &val))

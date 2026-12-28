@@ -49,10 +49,9 @@
 /* USB0 is a host port: the RTL8821CU Wi-Fi dongle goes there. The bring-up
  * had it as a device port (ADB), with the host controllers off so that they
  * do not claim the shared OTG PHY; in host-only mode the device controller is
- * the one to keep off. VBUS comes from the PMIC's drivevbus, as in the stock
- * firmware's tree (ehci0/ohci0 turn it on while they run).
- * USB1 is a dedicated host. The stock sun50iw10 DTB switches its
- * fixed 5 V rail with PL8 on the always-on GPIO controller.
+ * disabled. Do not request VMID or drivevbus for USB0.
+ * On battery, keeping the AXP2202 boost on causes audible interference
+ * and spurious charger events. USB1 retains its PL8-controlled supply.
  */
 &usbc0 {
 	status = "okay";
@@ -81,12 +80,10 @@
 
 &ehci0 {
 	status = "okay";
-	drvvbus-supply = <&reg_drivevbus>;
 };
 
 &ohci0 {
 	status = "okay";
-	drvvbus-supply = <&reg_drivevbus>;
 };
 
 &ehci1 {
@@ -259,6 +256,7 @@
 		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
 		pmu_irq_wakeup = <1>;
 		x-powers,drive-vbus-en;
+		x-powers,disable-vmid-at-boot;
 		wakeup-source;
 
 		usb-power-supply {
@@ -484,7 +482,6 @@
 				regulator-enable-ramp-delay = <1000>;
 			};
 
-			/* 5 V for what is plugged into USB0, as in the stock firmware's tree */
 			reg_drivevbus: drivevbus {
 				regulator-name = "axp2202-drivevbus";
 				regulator-enable-ramp-delay = <1000>;
@@ -632,6 +629,11 @@
 	pa-cfg-mode-0 = <0>;
 	pa-pin-level-0 = <1>;
 	pa-pin-msleep-0 = <120>;
+	pa-pin-msleep1-0 = <0>;
+	/* Active-high HMIC. The BSP uses 125 ms debounce steps. */
+	jack-det-level = <1>;
+	jack-det-threshold = <23>;
+	jack-det-debouce-time = <125>;
 };
 
 &codec_plat {
