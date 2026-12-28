@@ -259,6 +259,8 @@
 		x-powers,disable-vmid-at-boot;
 		wakeup-source;
 
+		#include "sun50iw10p1-axp2202-unused.dtsi"
+
 		usb-power-supply {
 			compatible = "x-powers,axp2202-usb-power-supply";
 			status = "okay";

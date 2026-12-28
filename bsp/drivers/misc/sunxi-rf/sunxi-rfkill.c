@@ -107,6 +107,8 @@ static int rfkill_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	data = devm_kzalloc(dev, sizeof(*data), GFP_KERNEL);
+	if (!data)
+		return -ENOMEM;
 
 	dev_info(dev, "module version: %s\n", MODULE_CUR_VERSION);
 	if (of_property_read_bool(np, "pinctrl-0")) {
@@ -134,7 +136,10 @@ static int rfkill_probe(struct platform_device *pdev)
 	data->gpio_chip_en = of_get_named_gpio_flags(np, "chip_en", 0, &config);
 #endif
 	if (!gpio_is_valid(data->gpio_chip_en)) {
-		dev_err(dev, "get gpio chip_en failed\n");
+		if (data->gpio_chip_en == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
+		if (of_find_property(np, "chip_en", NULL))
+			dev_err(dev, "invalid chip_en GPIO: %d\n", data->gpio_chip_en);
 	} else {
 #if (LINUX_VERSION_CODE > KERNEL_VERSION(6, 2, 0))
 		of_property_read_u32_index(np, "chip_en", 3, &config);
@@ -165,7 +170,10 @@ static int rfkill_probe(struct platform_device *pdev)
 	data->gpio_power_en = of_get_named_gpio_flags(np, "power_en", 0, &config);
 #endif
 	if (!gpio_is_valid(data->gpio_power_en)) {
-		dev_err(dev, "get gpio power_en failed\n");
+		if (data->gpio_power_en == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
+		if (of_find_property(np, "power_en", NULL))
+			dev_err(dev, "invalid power_en GPIO: %d\n", data->gpio_power_en);
 	} else {
 #if (LINUX_VERSION_CODE > KERNEL_VERSION(6, 2, 0))
 		of_property_read_u32_index(np, "power_en", 3, &config);

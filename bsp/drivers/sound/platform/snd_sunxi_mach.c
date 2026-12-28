@@ -892,11 +892,12 @@ err:
 
 static bool simple_soc_early_jack(struct asoc_simple_priv *priv)
 {
-	/* The Powkiddy codec needs the jack object and method at component probe. */
+	/* These A133 boards need the jack object and method at component probe. */
 	return IS_ENABLED(CONFIG_SND_SOC_SUNXI_SUN50IW10_CODEC) &&
 	       priv->jack_support == JACK_DET_CODEC &&
 	       (of_machine_is_compatible("powkiddy,v20") ||
-		of_machine_is_compatible("powkiddy,v90s"));
+		of_machine_is_compatible("powkiddy,v90s") ||
+		of_machine_is_compatible("trimui,brick"));
 }
 
 static int simple_soc_probe(struct snd_soc_card *card)

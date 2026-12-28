@@ -2705,10 +2705,9 @@ static inline void disp_init_bsp_init_para(struct disp_bsp_init_para *para, cons
 
 		sprintf(boot_para, "boot_disp%d", i);
 		boot_disp_str = (char *)disp_boot_para_parse_str(boot_para);
-		if (!boot_disp_str) {
-			DE_WARN("not found %s\n", boot_para);
-			break;
-		}
+		/* Unused outputs can have a zero-filled boot_dispN placeholder. */
+		if (!boot_disp_str || !*boot_disp_str)
+			continue;
 
 		len = strlen(boot_disp_str);
 		tmp = kzalloc(len + 1, GFP_KERNEL);
@@ -2733,10 +2732,9 @@ static inline void disp_init_bsp_init_para(struct disp_bsp_init_para *para, cons
 			j++;
 			boot_disp_str = p + 1;
 		} while (j < sizeof(buf) / sizeof(buf[0]) && p != NULL);
+		kfree(tmp);
 		if (ret)
 			break;
-
-		kfree(tmp);
 
 		if (output_type != (int)DISP_OUTPUT_TYPE_NONE) {
 			para->boot_info[i].sync = 1;
@@ -2785,6 +2783,10 @@ static inline void disp_init_drv_boot_info(const struct disp_bsp_init_para *para
 		}
 	}
 }
+
+#ifdef CONFIG_AW_DISP2_A133_KMS_ONLY
+static void a133_boot_logo(struct device *dev);
+#endif
 
 static s32 disp_init(struct platform_device *pdev)
 {
@@ -2845,7 +2847,9 @@ static s32 disp_init(struct platform_device *pdev)
 #endif
 	lcd_init();
 	bsp_disp_open();
-#ifndef CONFIG_AW_DISP2_A133_KMS_ONLY
+#ifdef CONFIG_AW_DISP2_A133_KMS_ONLY
+	a133_boot_logo(&pdev->dev);
+#else
 	fb_init(pdev);
 #endif
 #if IS_ENABLED(CONFIG_AW_DISP2_COMPOSER)
@@ -3470,50 +3474,101 @@ static int disp_attach_pd(struct device *dev)
 
 #ifdef CONFIG_AW_DISP2_A133_KMS_ONLY
 /*
- * Called in process context after two confirmed KMS scanouts and all
- * other layers off. Only return an exact V20 boot GUI reservation from
- * the kernel's FDT. An old U-Boot may advertise unreserved SWIOTLB pages.
+ * The first disp2 sync enables the IOMMU and replaces U-Boot's layers.
+ * Seed the native layer before that sync, using the same DMA device as
+ * KMS. Old bootloaders can point at unreserved RAM, even SWIOTLB pages.
  */
-void a133_reclaim_logo(u32 scanout)
+static struct {
+	struct device *dev;
+	dma_addr_t dma;
+	phys_addr_t base;
+	size_t len;
+	bool sampled;
+} boot_logo;
+
+static void a133_boot_logo(struct device *dev)
 {
 #if defined(CONFIG_ARCH_KEEP_MEMBLOCK) && defined(CONFIG_OF_EARLY_FLATTREE)
 	const char *arg = disp_boot_para_parse_str("boot_fb0");
+	struct disp_manager *mgr = g_disp_drv.mgr[0];
 	unsigned int width, height, bpp, stride;
 	u64 base, addr, size;
+	dma_addr_t dma;
+	size_t len;
 	int i, count;
 	bool found = false;
 
-	if (!initial_boot_params || !arg ||
+	if (!initial_boot_params || !arg || !mgr || !mgr->force_set_layer_config ||
+	    disp_feat_is_using_rcq(0) || boot_logo.dev ||
 	    !g_disp_drv.para.boot_info[0].sync || g_disp_drv.para.boot_info[1].sync ||
 	    g_disp_drv.para.boot_info[0].type != DISP_OUTPUT_TYPE_LCD ||
-	    sscanf(arg, "%llx,%x,%x,%x,%x", &base, &width, &height, &bpp, &stride) != 5 ||
-	    width != 640 || height != 480 || bpp != 32 || stride != 640 * 4 ||
-	    !base || !PAGE_ALIGNED(base) || !PAGE_ALIGNED(A133_LEGACY_PAGE_SIZE) ||
-	    base > U32_MAX - A133_LEGACY_PAGE_SIZE + 1 ||
-	    (base < (u64)scanout + A133_LEGACY_PAGE_SIZE && base + A133_LEGACY_PAGE_SIZE > scanout))
+	    sscanf(arg, "%llx,%x,%x,%x,%x", &base, &width, &height, &bpp, &stride) != 5)
+		return;
+
+	if (of_machine_is_compatible("powkiddy,v20") ||
+	    of_machine_is_compatible("powkiddy,v90s")) {
+		if (width != 640 || height != 480)
+			return;
+	} else if (of_machine_is_compatible("trimui,brick")) {
+		if (width != 1024 || height != 768)
+			return;
+	} else {
+		return;
+	}
+	len = width * height * 4;
+	if (bpp != 32 || stride != width * 4 || !base || !PAGE_ALIGNED(base) ||
+	    !PAGE_ALIGNED(len) || base > U32_MAX - len + 1)
 		return;
 
 	count = fdt_num_mem_rsv(initial_boot_params);
 	for (i = 0; i < count; i++) {
 		if (fdt_get_mem_rsv(initial_boot_params, i, &addr, &size))
 			return;
-		if (addr >= base + A133_LEGACY_PAGE_SIZE || (addr < base && size <= base - addr))
+		if (addr >= base + len || (addr < base && size <= base - addr))
 			continue;
-		if (found || addr != base || size != A133_LEGACY_PAGE_SIZE)
+		if (found || addr != base || size != len)
 			return;
 		found = true;
 	}
 	if (!found)
 		return;
 
-	for (addr = base; addr < base + A133_LEGACY_PAGE_SIZE; addr += PAGE_SIZE) {
+	for (addr = base; addr < base + len; addr += PAGE_SIZE) {
 		if (!memblock_is_map_memory(addr) || !memblock_is_reserved(addr) ||
 		    !pfn_valid(PHYS_PFN(addr)) || !PageReserved(pfn_to_page(PHYS_PFN(addr))))
 			return;
 	}
 
-	if (!memblock_phys_free(base, A133_LEGACY_PAGE_SIZE))
-		free_reserved_area(__va(base), __va(base + A133_LEGACY_PAGE_SIZE), -1, "V20 boot GUI");
+	dma = dma_map_single(dev, __va(base), len, DMA_TO_DEVICE);
+	if (dma_mapping_error(dev, dma))
+		return;
+	if (!dma || dma > U32_MAX - len + 1 || a133_disp_set(dma, width, height)) {
+		dma_unmap_single(dev, dma, len, DMA_TO_DEVICE);
+		return;
+	}
+	boot_logo.dev = dev;
+	boot_logo.dma = dma;
+	boot_logo.base = base;
+	boot_logo.len = len;
+	dev_info(dev, "retaining %ux%u boot logo until first KMS frame\n", width, height);
+#endif
+}
+
+/* Two confirmed exclusive scanouts, or the display is already stopped. */
+void a133_reclaim_logo(u32 scanout)
+{
+#if defined(CONFIG_ARCH_KEEP_MEMBLOCK) && defined(CONFIG_OF_EARLY_FLATTREE)
+	phys_addr_t base = boot_logo.base;
+	size_t len = boot_logo.len;
+
+	if (!boot_logo.dev ||
+	    (scanout && boot_logo.dma < (u64)scanout + len &&
+	     (u64)boot_logo.dma + len > scanout))
+		return;
+	dma_unmap_single(boot_logo.dev, boot_logo.dma, len, DMA_TO_DEVICE);
+	boot_logo.dev = NULL;
+	if (!memblock_phys_free(base, len))
+		free_reserved_area(__va(base), __va(base + len), -1, "A133 boot GUI");
 #endif
 }
 
@@ -3542,6 +3597,14 @@ int a133_disp_set(u32 addr, u16 width, u16 height)
 		},
 	};
 
+	if (boot_logo.dev && !boot_logo.sampled) {
+		u32 current_addr;
+
+		boot_logo.sampled = true;
+		dev_info(boot_logo.dev, "boot logo %s at first KMS commit\n",
+			 de_rtmx_a133_readback(&current_addr) && current_addr == boot_logo.dma ?
+			 "active" : "unconfirmed");
+	}
 	return mgr->force_set_layer_config(mgr, &cfg, 1);
 }
 #endif
@@ -4388,6 +4451,9 @@ static void disp_shutdown(struct platform_device *pdev)
 	}
 #ifdef CONFIG_AW_DISP2_A133_KMS
 	a133_kms_release();
+#endif
+#ifdef CONFIG_AW_DISP2_A133_KMS_ONLY
+	a133_reclaim_logo(0);
 #endif
 }
 

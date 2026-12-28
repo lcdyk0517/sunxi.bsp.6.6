@@ -299,6 +299,10 @@ static int sunxi_dmc_add_opps(struct sunxi_dmcfreq *dmc, u32 dram_div)
 		     of_machine_is_compatible("powkiddy,v90s")) &&
 		    clk_round_rate(dmc->dmc_clk, ULONG_MAX) == 792000000)
 			count = 8;
+		if (!i && dram_div == 0x07050403 && rate == (3072000000UL / 11) &&
+		    of_machine_is_compatible("trimui,brick") &&
+		    clk_round_rate(dmc->dmc_clk, ULONG_MAX) == 768000000)
+			count = 8;
 		if (rate <= prev || rate > dmc->rate)
 			return -EINVAL;
 		ret = dev_pm_opp_add(dmc->dev, rate, 0);
@@ -376,6 +380,15 @@ static int sunxi_dmcfreq_probe(struct platform_device *pdev)
 					     dram_div);
 		governor = v20_manual ?
 			DEVFREQ_GOV_USERSPACE : DEVFREQ_GOV_SIMPLE_ONDEMAND;
+	} else if (of_machine_is_compatible("trimui,brick")) {
+		unsigned long lowest = dmcfreq->rate == 768000000 ? (3072000000UL / 11) : 336000000;
+
+		/* A rejected handoff exposes only the fixed boot rate. */
+		if (dram_div != 0x07050403 ||
+		    (dmcfreq->rate != 672000000 && dmcfreq->rate != 768000000) ||
+		    clk_round_rate(dmcfreq->dmc_clk, lowest) != lowest)
+			return dev_err_probe(dev, -EINVAL, "unexpected Brick LPDDR3 profile\n");
+		governor = DEVFREQ_GOV_SIMPLE_ONDEMAND;
 	}
 
 	dmcfreq->edev = devfreq_event_get_edev_by_phandle(dev, "devfreq-events", 0);

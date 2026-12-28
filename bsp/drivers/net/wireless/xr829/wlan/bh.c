@@ -269,6 +269,17 @@ void xradio_proc_wakeup(struct xradio_common *hw_priv)
 struct timespec64 proc_start_time;
 #endif
 
+static int xradio_set_priority(struct task_struct *task, int policy, int priority)
+{
+	struct sched_attr attr = {
+		.size = sizeof(attr),
+		.sched_policy = policy,
+		.sched_priority = priority,
+	};
+
+	return sched_setattr_nocheck(task, &attr);
+}
+
 #if BH_PROC_DPA
 #define PROC_HIGH_IDX  0
 #define PROC_LOW_IDX  4
@@ -291,16 +302,13 @@ int thread_dpa_up(struct task_struct *p, s8 *prio_index)
 	}
 	idx = (*prio_index) - 1;
 	if (idx > PROC_HIGH_IDX) {
-		struct sched_param param = {
-			.sched_priority = g_dpa[idx].priority
-		};
 		bh_printk(XRADIO_DBG_NIY, "%s=%d\n", __func__, idx);
-		ret = sched_setscheduler(p, g_dpa[idx].policy, &param);
+		ret = xradio_set_priority(p, g_dpa[idx].policy, g_dpa[idx].priority);
 		if (!ret)
 			*prio_index = idx;
 		else
 			bh_printk(XRADIO_DBG_ERROR,
-				"%s, sched_setscheduler failed, idx=%d\n",
+				"%s, xradio_set_priority failed, idx=%d\n",
 				__func__, idx);
 		return ret;
 	} else {
@@ -321,16 +329,13 @@ int thread_dpa_down(struct task_struct *p, u8 *prio_index)
 	}
 	idx = (*prio_index) + 1;
 	if (idx < PROC_LOW_IDX) {
-		struct sched_param param = {
-			.sched_priority = g_dpa[idx].priority
-		};
 		bh_printk(XRADIO_DBG_NIY, "%s=%d\n", __func__, idx);
-		ret = sched_setscheduler(p, g_dpa[idx].policy, &param);
+		ret = xradio_set_priority(p, g_dpa[idx].policy, g_dpa[idx].priority);
 		if (!ret)
 			*prio_index = idx;
 		else
 			bh_printk(XRADIO_DBG_ERROR,
-				"%s, sched_setscheduler failed, idx=%d\n",
+				"%s, xradio_set_priority failed, idx=%d\n",
 				__func__, idx);
 		return ret;
 	} else {
@@ -341,12 +346,9 @@ int thread_dpa_down(struct task_struct *p, u8 *prio_index)
 }
 static inline int proc_set_priority(struct xradio_common *hw_priv, u8 idx)
 {
-	struct sched_param param = {
-		.sched_priority = g_dpa[idx].priority
-	};
 	hw_priv->proc.proc_prio = idx;
-	return sched_setscheduler(hw_priv->proc.proc_thread,
-			g_dpa[idx].policy, &param);
+	return xradio_set_priority(hw_priv->proc.proc_thread,
+			g_dpa[idx].policy, g_dpa[idx].priority);
 }
 int dpa_proc_tx;
 int dpa_proc_rx;
@@ -410,11 +412,6 @@ static inline int proc_dpa_update(struct xradio_common *hw_priv)
 static int xradio_proc(void *arg)
 {
 	struct xradio_common *hw_priv = arg;
-#if !BH_PROC_DPA
-	struct sched_param param = {
-		.sched_priority = 99
-	};
-#endif
 	int ret = 0;
 	int term = 0;
 	int tx = 0;
@@ -427,11 +424,10 @@ static int xradio_proc(void *arg)
 #if BH_PROC_DPA
 	ret = proc_set_priority(hw_priv, 3);
 #else
-	ret = sched_setscheduler(hw_priv->proc.proc_thread,
-			SCHED_FIFO, &param);
+	ret = xradio_set_priority(current, SCHED_FIFO, 99);
 #endif
 	if (ret)
-		bh_printk(XRADIO_DBG_WARN, "%s sched_setscheduler failed(%d)\n",
+		bh_printk(XRADIO_DBG_WARN, "%s xradio_set_priority failed(%d)\n",
 			__func__, ret);
 
 	for (;;) {
@@ -1258,10 +1254,6 @@ u32  tx_limit_cnt6;
 static int xradio_bh(void *arg)
 {
 	struct xradio_common *hw_priv = arg;
-	struct sched_param param = {
-		.sched_priority = 1
-	};
-	int ret = 0;
 	struct sk_buff *skb_rx = NULL;
 	size_t read_len = 0;
 	int rx = 0, tx = 0, term, suspend;
@@ -1285,10 +1277,7 @@ static int xradio_bh(void *arg)
 	int vif_selected;
 
 	bh_printk(XRADIO_DBG_MSG, "%s\n", __func__);
-	ret = sched_setscheduler(hw_priv->bh_thread, SCHED_FIFO, &param);
-	if (ret)
-		bh_printk(XRADIO_DBG_WARN, "%s sched_setscheduler failed(%d)\n",
-			__func__, ret);
+	sched_set_fifo_low(current);
 
 	PERF_INFO_GETTIME(&last_showtime);
 	for (;;) {

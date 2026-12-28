@@ -462,13 +462,13 @@ static int xradio_bootloader(struct xradio_common *hw_priv)
 	/* Down bootloader. */
 	data = (u32 *)bootloader->data;
 	for (i = 0; i < (bootloader->size)/4; i++) {
-	ret = xradio_ahb_write_32(hw_priv, addr, data[i]);
-	if (ret < 0) {
-		sbus_printk(XRADIO_DBG_ERROR, "%s: xradio_ahb_write failed.\n", __func__);
-		goto error;
-	}
-	if (i == 100 || i == 200 || i == 300 || i == 400 || i == 500 || i == 600)
-		xradio_dbg(XRADIO_DBG_NIY, "%s: addr = 0x%x, data = 0x%x\n", __func__, addr, data[i]);
+		ret = xradio_ahb_write_32(hw_priv, addr, data[i]);
+		if (ret < 0) {
+			sbus_printk(XRADIO_DBG_ERROR, "%s: xradio_ahb_write failed.\n", __func__);
+			goto error;
+		}
+		if (i == 100 || i == 200 || i == 300 || i == 400 || i == 500 || i == 600)
+			xradio_dbg(XRADIO_DBG_NIY, "%s: addr = 0x%x, data = 0x%x\n", __func__, addr, data[i]);
 		addr += 4;
 	}
 	xradio_dbg(XRADIO_DBG_ALWY, "Bootloader complete\n");

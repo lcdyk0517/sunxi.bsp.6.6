@@ -2015,9 +2015,11 @@ static int axp2202_battery_probe(struct platform_device *pdev)
 		power_supply_set_property(bat_power->qc_psy, POWER_SUPPLY_PROP_CALIBRATE, &val);
 	}
 
-	bat_power->debug = sunxi_power_debugfs_init(&pdev->dev);
-	if (IS_ERR_OR_NULL(bat_power->debug))
-		dev_warn(&pdev->dev, "Failed to init debugfs\n");
+	if (IS_ENABLED(CONFIG_DEBUG_FS) && IS_ENABLED(CONFIG_AW_POWER_DEBUG)) {
+		bat_power->debug = sunxi_power_debugfs_init(&pdev->dev);
+		if (IS_ERR_OR_NULL(bat_power->debug))
+			dev_warn(&pdev->dev, "Failed to init debugfs\n");
+	}
 
 	SUNXI_POWER_LOG_INFO(bat_power->debug, "BAT power driver initialized");
 

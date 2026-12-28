@@ -72,10 +72,9 @@
 };
 
 &disp {
-	/* disp2's legacy pwm_request() is adapted to pwm_get() in 6.6;
-	 * link PWM0 here (channel 0, 50 kHz, normal polarity).
-	 */
-	pwms = <&pwm 0 50000 0>;
+	/* disp2 only registers a backlight for a named PWM. 50 kHz = 20000 ns. */
+	pwms = <&pwm 0 20000 0>;
+	pwm-names = "backlight";
 
 	fb_num = <1>;
 	/* The sole scanout layer is opaque. Games can leave alpha at zero. */
@@ -105,6 +104,7 @@
 	lcd_if = <4>;
 	lcd_backlight = <50>;
 	lcd_pwm_used = <1>;
+	lcd_pwm_name = "backlight";
 	lcd_pwm_ch = <0>;
 	lcd_pwm_freq = <50000>;
 	lcd_pwm_pol = <0>;
@@ -189,7 +189,9 @@
 		x-powers,drive-vbus-en;
 		wakeup-source;
 
-		usb-power-supply {
+		#include "sun50iw10p1-axp2202-unused.dtsi"
+
+		trimui_usb_power: usb-power-supply {
 			compatible = "x-powers,axp2202-usb-power-supply";
 			status = "okay";
 			pmu_usbpc_vol = <4600>;
@@ -318,7 +320,7 @@
 				regulator-always-on;
 			};
 
-			aldo3 {
+			reg_aldo3: aldo3 {
 				regulator-name = "axp2202-aldo3";
 				regulator-min-microvolt = <0x7a120>;
 				regulator-max-microvolt = <0x3567e0>;
@@ -382,7 +384,7 @@
 				regulator-enable-ramp-delay = <0x3e8>;
 			};
 
-			cldo3 {
+			reg_cldo3: cldo3 {
 				regulator-name = "axp2202-cldo3";
 				regulator-min-microvolt = <0x7a120>;
 				regulator-max-microvolt = <0x3567e0>;

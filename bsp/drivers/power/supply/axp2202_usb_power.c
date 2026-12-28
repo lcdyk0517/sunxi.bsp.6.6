@@ -512,9 +512,11 @@ static int axp2202_usb_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, usb_power);
 
-	usb_power->debug = sunxi_power_debugfs_init(&pdev->dev);
-	if (IS_ERR_OR_NULL(usb_power->debug))
-		dev_warn(&pdev->dev, "Failed to init debugfs\n");
+	if (IS_ENABLED(CONFIG_DEBUG_FS) && IS_ENABLED(CONFIG_AW_POWER_DEBUG)) {
+		usb_power->debug = sunxi_power_debugfs_init(&pdev->dev);
+		if (IS_ERR_OR_NULL(usb_power->debug))
+			dev_warn(&pdev->dev, "Failed to init debugfs\n");
+	}
 
 	SUNXI_POWER_LOG_INFO(usb_power->debug, "USB power driver initialized");
 

@@ -3755,7 +3755,9 @@ s32 disp_init_mgr(struct disp_bsp_init_para *para)
 		} else {
 			sprintf(main_key, "disp%d", disp);
 		}
-		if (disp_sys_script_get_item(main_key, "iommus",
+		/* A133 describes both managers under one display controller. */
+		if ((IS_ENABLED(CONFIG_ARCH_SUN50IW10) && disp != 0) ||
+		    disp_sys_script_get_item(main_key, "iommus",
 					     &mgrp->iommu_master_id, 4) < 0) {
 			mgrp->iommu_master_id =
 				(disp == 0) ? IOMMU_DE0_MASTOR_ID

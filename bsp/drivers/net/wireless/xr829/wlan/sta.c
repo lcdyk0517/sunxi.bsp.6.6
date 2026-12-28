@@ -1312,10 +1312,13 @@ int xradio_set_key(struct ieee80211_hw *dev, enum set_key_cmd cmd,
 			goto finally;
 		}
 		ret = SYS_WARN(wsm_add_key(hw_priv, wsm_key, priv->if_id));
-		if (!ret)
+		if (!ret) {
 			key->hw_key_idx = idx;
-		else
+			/* xradio_tx_h_crypt() appends the ICV even with hardware keys. */
+			key->flags |= IEEE80211_KEY_FLAG_RESERVE_TAILROOM;
+		} else {
 			xradio_free_key(hw_priv, idx);
+		}
 
 		if (!ret && (pairwise || wsm_key->type == WSM_KEY_TYPE_WEP_DEFAULT)) {
 			priv->unicast_cipher_type = key->cipher;

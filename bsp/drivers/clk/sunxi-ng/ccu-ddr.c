@@ -54,6 +54,7 @@ struct sunxi_ddrclk {
 	unsigned int	dram_clk;
 	unsigned int	dram_div;
 	bool		powkiddy_ddr3;
+	bool		brick_lpddr3;
 	bool		dfs8;
 	struct clk_hw	hw;
 	struct mutex  ddrfreq_lock;
@@ -65,11 +66,13 @@ struct sunxi_ddrclk {
 
 /* V20/V90S firmware protocol. Boot0 still trains its original four
  * dividers. Indices 4..7 are requests to stage and calibrate a new timing. */
+static bool brick_dfs8;
+module_param(brick_dfs8, bool, 0444);
 static bool v20_dfs8;
 /* Keep existing V20 bootargs working. */
 module_param(v20_dfs8, bool, 0444);
 module_param_named(powkiddy_dfs8, v20_dfs8, bool, 0444);
-static const struct {
+static const struct a133_slot {
 	unsigned long hz;
 	unsigned int id;
 } v20_rates[] = {
@@ -78,14 +81,28 @@ static const struct {
 	{ 633600000, 1 }, { 792000000, 0 },
 };
 
-static unsigned int v20_index(unsigned long rate)
+/* Brick reuses PHY slot 3 for /7 through /11. The SCP stages the
+ * requested controller timing on the inactive bank before switching.
+ */
+#define BRICK_PLL_HZ 1536000000UL
+#define BRICK_RATE(div) (BRICK_PLL_HZ * 2 / (div))
+static const struct a133_slot brick_rates[] = {
+	{ BRICK_RATE(11), 7 }, { BRICK_RATE(10), 6 }, { BRICK_RATE(9), 5 },
+	{ BRICK_RATE(8), 3 }, { BRICK_RATE(7), 4 }, { BRICK_RATE(6), 2 },
+	{ BRICK_RATE(5), 1 }, { BRICK_RATE(4), 0 },
+};
+
+static const struct a133_slot *dfs_slot(struct sunxi_ddrclk *ddrclk, unsigned long rate)
 {
 	unsigned int i;
 
+	const struct a133_slot *rates = ddrclk->brick_lpddr3 ? brick_rates : v20_rates;
+
+	BUILD_BUG_ON(ARRAY_SIZE(brick_rates) != ARRAY_SIZE(v20_rates));
 	for (i = 0; i + 1 < ARRAY_SIZE(v20_rates); ++i)
-		if (rate <= v20_rates[i].hz)
+		if (rate <= rates[i].hz)
 			break;
-	return i;
+	return rates + i;
 }
 
 static int dbg_enable;
@@ -117,7 +134,7 @@ static unsigned long sunxi_ddr_clk_recalc_rate(struct clk_hw *hw,
 
 	reg_val = readl_relaxed(ddrclk->ccmu_base + plat_data->dram_clk_reg_offset);
 
-	if (ddrclk->dfs8 && (reg_val & GENMASK(25, 24)) == BIT(24))
+	if (ddrclk->dfs8 && !ddrclk->brick_lpddr3 && (reg_val & GENMASK(25, 24)) == BIT(24))
 		rate = 2400000000UL; /* PERI1(2X) times the A133 PHY factor */
 
 	div = (reg_val >> plat_data->div_shift) & GENMASK(plat_data->div_width - 1, 0);
@@ -136,7 +153,7 @@ static long sunxi_ddr_clk_round_rate(struct clk_hw *hw,
 	unsigned long rate = *prate << plat_data->factor;
 
 	if (ddrclk->dfs8)
-		return v20_rates[v20_index(target_rate)].hz;
+		return dfs_slot(ddrclk, target_rate)->hz;
 
 	if ((dram_div & 0x1f) == 0x3) {
 		if (target_rate <= rate / (((dram_div >> 24) & 0x1f) + 1))
@@ -178,11 +195,11 @@ static int sunxi_ddr_clk_set_rate(struct clk_hw *hw, unsigned long drate,
 	int ret = 0;
 
 	if (ddrclk->dfs8) {
-		unsigned int index = v20_index(drate);
+		const struct a133_slot *slot = dfs_slot(ddrclk, drate);
 
-		if (v20_rates[index].hz != drate || prate != 1584000000UL)
+		if (slot->hz != drate || prate != (ddrclk->brick_lpddr3 ? BRICK_PLL_HZ : 1584000000UL))
 			return -EINVAL;
-		freq_id = 0x80 | v20_rates[index].id;
+		freq_id = 0x80 | slot->id;
 	} else if ((dram_div & 0x1f) == 0x3) {
 		if (drate <= rate / (((dram_div >> 24) & 0x1f) + 1))
 			freq_id = 3;
@@ -213,8 +230,8 @@ static int sunxi_ddr_clk_set_rate(struct clk_hw *hw, unsigned long drate,
 	DBG("drate:%ldM\n", drate / 1000000);
 	mutex_lock(&ddrclk->ddrfreq_lock);
 	set_ddrfreq(ddrclk, freq_id);
-	if (ddrclk->powkiddy_ddr3) {
-		/* The V20/V90S monitor posts 0x96 asynchronously. Its return byte is not
+	if (ddrclk->powkiddy_ddr3 || ddrclk->brick_lpddr3) {
+		/* The A133 monitor posts 0x96 asynchronously. Its return byte is not
 		 * a completion status. Wait for the hardware divider instead.
 		 */
 		ret = read_poll_timeout(sunxi_ddr_clk_recalc_rate, rate, rate == drate,
@@ -322,15 +339,17 @@ static int ddr_clock_probe(struct platform_device *pdev)
 	}
 	ddrclk->powkiddy_ddr3 = of_machine_is_compatible("powkiddy,v20") ||
 				     of_machine_is_compatible("powkiddy,v90s");
-	if (ddrclk->powkiddy_ddr3 && ddrclk->dram_div) {
+	ddrclk->brick_lpddr3 = of_machine_is_compatible("trimui,brick");
+	if ((ddrclk->powkiddy_ddr3 || ddrclk->brick_lpddr3) && ddrclk->dram_div) {
 		u32 tpr13, type;
 
 		/* Match the SCP checks even for direct clock consumers. */
 		if (of_property_read_u32(dram_np, "dram_para[30]", &tpr13) ||
 		    of_property_read_u32(dram_np, "dram_para[01]", &type) ||
-		    !(tpr13 & BIT(2)) || type != 3 || ddrclk->dram_clk != 792 ||
+		    !(tpr13 & BIT(2)) || type != (ddrclk->brick_lpddr3 ? 7 : 3) ||
+		    ddrclk->dram_clk != (ddrclk->brick_lpddr3 ? (brick_dfs8 ? 768 : 672) : 792) ||
 		    ddrclk->dram_div != 0x07050403) {
-			dev_warn(dev, "unrecognized DDR3 DFS handoff, keeping boot rate\n");
+			dev_warn(dev, "unrecognized DRAM DFS handoff, keeping boot rate\n");
 			ddrclk->dram_div = 0;
 		}
 	}
@@ -348,6 +367,16 @@ static int ddr_clock_probe(struct platform_device *pdev)
 		ret = -ENODEV;
 		goto out;
 	}
+
+	if (ddrclk->brick_lpddr3 && ddrclk->dram_div &&
+	    (clk_get_rate(parent_clk) != (brick_dfs8 ? BRICK_PLL_HZ : 1344000000UL) ||
+	     (readl(ddrclk->ccmu_base + 0x800) & 0x0300001f) != 3)) {
+		dev_warn(dev, "unexpected Brick DRAM clock, keeping boot rate\n");
+		ddrclk->dram_div = 0;
+	}
+
+	if (brick_dfs8 && ddrclk->brick_lpddr3 && ddrclk->dram_div)
+		ddrclk->dfs8 = true;
 
 	if (v20_dfs8 && ddrclk->powkiddy_ddr3 && ddrclk->dram_div &&
 	    clk_get_rate(parent_clk) == 1584000000UL &&

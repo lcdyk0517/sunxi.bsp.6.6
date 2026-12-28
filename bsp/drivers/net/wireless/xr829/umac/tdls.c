@@ -1185,7 +1185,8 @@ ieee80211_tdls_mgmt_teardown(struct wiphy *wiphy, struct net_device *dev,
 }
 
 int ieee80211_tdls_mgmt(struct wiphy *wiphy, struct net_device *dev,
-			const u8 *peer, u8 action_code, u8 dialog_token,
+			const u8 *peer, int link_id,
+			u8 action_code, u8 dialog_token,
 			u16 status_code, u32 peer_capability,
 			bool initiator, const u8 *extra_ies,
 			size_t extra_ies_len)

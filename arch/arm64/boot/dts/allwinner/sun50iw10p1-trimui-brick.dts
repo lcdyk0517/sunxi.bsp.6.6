@@ -1,16 +1,102 @@
 // SPDX-License-Identifier: GPL-2.0+
 /dts-v1/;
+#include <dt-bindings/input/input.h>
 #include "sun50iw10p1-trimui.dtsi"
 
 / {
 	model = "TrimUI Brick";
 	compatible = "trimui,brick", "allwinner,sun50iw10p1", "arm,sun50iw10p1";
+
+	/* The dedicated host port has its own PL8 switch, separate from USB0 OTG. */
+	reg_usb1_vbus: usb1-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "usb1-vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-enable-ramp-delay = <1000>;
+		gpio = <&r_pio PL 8 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
 	trimui_battery: axp2202-parameter {
 		select = "battery-model";
 		battery-model {
 			parameter = <0x1f54000 0x1b1e280f 0xc1e3202 0x14050a04 0x74fbc80d 0x431036fb 0x4601ea0d 0x2a063605 0xf40ab50f 0x420ee609 0x9a0e420e 0x3b042d04 0x2309180e 0x90e0408 0xf70dda0d 0xd003bb03 0x9d087f0d 0x6a0d5507 0xc2572b27 0x1e0d1408 0xc5987e66 0x4e44381a 0x120af600 0xf600f6 0xfb0000 0xfb0000fb 0xf600 0xf600f6 0xfb0000 0xfb0000fb 0xf600 0xf600f6>;
 		};
 	};
+};
+
+/* Preserve provisioned addresses and derive missing ones from the SoC ID. */
+&addr_mgt {
+	type_addr_wifi = <0>;
+	type_addr_bt = <0>;
+	type_addr_eth = <0>;
+	status = "okay";
+};
+
+&rfkill {
+	/* sunxi-wlan requests both supplies on the parent platform device. */
+	axp2202-aldo3-supply = <&reg_aldo3>;
+	axp2202-bldo1-supply = <&reg_bldo1>;
+
+	wlan {
+		/* Brick uses 3.3 V for both WLAN I/O and module power. */
+		wlan_power_vol = <3300000 3300000>;
+	};
+};
+
+/* Only source VBUS when the OTG adapter pulls PH8 low. */
+&usbc0 {
+	usb_port_type = <2>;
+	usb_detect_type = <1>;
+	usb_detect_mode = <0>;
+	usb_id_gpio = <&pio PH 8 GPIO_ACTIVE_HIGH>;
+	usb_det_vbus_gpio = "axp_ctrl";
+	det_vbus_supply = <&trimui_usb_power>;
+	usbc-supply = <&reg_cldo3>;
+};
+
+&udc {
+	status = "okay";
+	det_vbus_supply = <&trimui_usb_power>;
+	udc-supply = <&reg_cldo3>;
+};
+
+&ehci0 { hci-supply = <&reg_cldo3>; };
+&ohci0 { hci-supply = <&reg_cldo3>; };
+
+&usbc1 {
+	status = "okay";
+};
+
+&ehci1 {
+	status = "okay";
+	drvvbus-supply = <&reg_usb1_vbus>;
+	hci-supply = <&reg_cldo3>;
+};
+
+&ohci1 {
+	status = "okay";
+	drvvbus-supply = <&reg_usb1_vbus>;
+	hci-supply = <&reg_cldo3>;
+};
+
+&gpu {
+	/* Fixed supply. Keep the current 504 MHz cap until explicitly raised. */
+	pll_rate = <576000>;
+	allwinner,initial-max-khz = <504000>;
+	/* A vsynced 1024x768 frame only keeps GE8300 busy for part of a refresh. */
+	allwinner,ondemand-thresholds = <32 14>;
+	operating-points = <
+		576000 950000
+		540000 950000
+		504000 950000
+		468000 950000
+		288000 950000
+		270000 950000
+		252000 950000
+		234000 950000
+	>;
 };
 
 &disp {
@@ -33,9 +119,39 @@
 	lcd_vspw = <4>;
 };
 
-&codec { pa-pin-msleep-0 = <40>; };
+&codec {
+	/* With low-level detection the empty jack reports HEADPHONE. */
+	jack-det-level = <1>;
+	allwinner,headphone-only;
+	pa-pin-msleep-0 = <40>;
+	pa-pin-msleep1-0 = <0>;
+};
+
+/* Brick routes the volume keys to PD20/PD21 instead of the LRADC ladder. */
+&keyboard { status = "disabled"; };
 
 / {
+	volume-keys {
+		compatible = "gpio-keys-polled";
+		/* Keep the input name used by the A133 volume service. */
+		label = "sunxi-keyboard";
+		poll-interval = <10>;
+
+		key-volume-down {
+			label = "Volume Down";
+			gpios = <&pio PD 20 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <20>;
+		};
+
+		key-volume-up {
+			label = "Volume Up";
+			gpios = <&pio PD 21 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <20>;
+		};
+	};
+
 	joypad {
 		compatible = "darsos-joypad";
 		status = "okay";

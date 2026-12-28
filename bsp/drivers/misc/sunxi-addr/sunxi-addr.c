@@ -75,14 +75,14 @@ struct addr_mgt_info {
 	unsigned int type_def;
 	unsigned int type_cur;
 	unsigned int flag;
-	char *addr;
+	char addr[ADDR_VAL_LEN];
 	char *name;
 };
 
 static struct addr_mgt_info info[] = {
-	{TYPE_ANY, TYPE_ANY, 1, NULL, "wifi"},
-	{TYPE_ANY, TYPE_ANY, 0, NULL, "bt"  },
-	{TYPE_ANY, TYPE_ANY, 1, NULL, "eth" },
+	{ .flag = 1, .name = "wifi" },
+	{ .name = "bt" },
+	{ .flag = 1, .name = "eth" },
 };
 
 extern int hmac_sha256(const uint8_t *plaintext, ssize_t psize, uint8_t *output);
@@ -153,8 +153,7 @@ static int get_addr_by_name(int fmt, char *addr, char *name)
 	}
 
 	if (addr_parse(ADDR_FMT_VAL, t->addr, t->flag)) {
-		ADDR_MGT_ERR("addr parse fail(%s)", t->addr);
-		return -1;
+		return -ENODATA;
 	}
 
 	if (fmt == ADDR_FMT_STR)
@@ -304,10 +303,7 @@ static int addr_init(struct platform_device *pdev)
 
 		if (addr_parse(ADDR_FMT_VAL, addr, info[i].flag))
 			return -1;
-		else {
-			info[i].addr = devm_kzalloc(&pdev->dev, ADDR_VAL_LEN, GFP_KERNEL);
-			memcpy(info[i].addr, addr, ADDR_VAL_LEN);
-		}
+		memcpy(info[i].addr, addr, ADDR_VAL_LEN);
 	}
 	return 0;
 }
@@ -360,16 +356,16 @@ static int addr_mgt_probe(struct platform_device *pdev)
 	int status;
 
 	ADDR_MGT_DBG("module version: %s", MODULE_CUR_VERSION);
+	/* Populate all addresses before exposing the class attributes. */
+	status = addr_init(pdev);
+	if (status) {
+		ADDR_MGT_ERR("failed to init addr.");
+		return status;
+	}
 	status = class_register(&addr_class);
 	if (status < 0) {
 		ADDR_MGT_ERR("class register error, status: %d.", status);
-		return -1;
-	}
-
-	if (addr_init(pdev)) {
-		ADDR_MGT_ERR("failed to init addr.");
-		class_unregister(&addr_class);
-		return -1;
+		return status;
 	}
 	ADDR_MGT_DBG("success.");
 	return 0;

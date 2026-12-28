@@ -590,8 +590,8 @@ static int get_mac_addr_form_efuse(struct xradio_common *hw_priv, u8 *dest_macad
 				ret = -1;
 			}
 		} else {
-			xradio_dbg(XRADIO_DBG_ERROR, "mac address not found in efuse.\n");
-			ret = -1;
+			/* An unprovisioned module can use the board address manager. */
+			ret = -ENODATA;
 		}
 	}
 
@@ -617,17 +617,21 @@ static void xradio_get_mac_addrs(struct xradio_common *hw_priv, u8 *macaddr)
 
 	if (ret < 0 || !MACADDR_VAILID(macaddr)) {
 		ret = get_mac_addr_form_efuse(hw_priv, macaddr);
-		xradio_dbg(XRADIO_DBG_NIY, "Use efuse Mac addr!\n");
+		if (!ret)
+			xradio_dbg(XRADIO_DBG_NIY, "Use efuse Mac addr!\n");
 	}
 
+#if IS_REACHABLE(CONFIG_AW_MACADDR_MGT)
 	if (ret < 0 || !MACADDR_VAILID(macaddr)) {
 		ret = get_custom_mac_address(1, "wifi", macaddr);
-		xradio_dbg(XRADIO_DBG_NIY, "Use system Mac addr!\n");
+		if (ret >= 0 && MACADDR_VAILID(macaddr))
+			xradio_dbg(XRADIO_DBG_ALWY, "Using board Wi-Fi MAC address\n");
 	}
+#endif
 
 	/* Use random value to set mac addr */
 	if (ret < 0 || !MACADDR_VAILID(macaddr)) {
-		xradio_dbg(XRADIO_DBG_NIY, "Use random Mac addr!\n");
+		xradio_dbg(XRADIO_DBG_WARN, "No usable Wi-Fi address, using a random MAC\n");
 		get_random_bytes(macaddr, 6);
 		macaddr[0] = 0xDC;
 		macaddr[1] = 0x44;

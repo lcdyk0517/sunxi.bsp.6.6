@@ -3900,6 +3900,9 @@ int xradio_host_dbg_init(void)
 	int line = 0;
 	xradio_dbg(XRADIO_DBG_TRC, "%s\n", __func__);
 
+	if (!IS_ENABLED(CONFIG_DEBUG_FS))
+		return 0;
+
 	if (!debugfs_initialized()) {
 		xradio_dbg(XRADIO_DBG_ERROR, "debugfs isnot initialized\n");
 		return 0;

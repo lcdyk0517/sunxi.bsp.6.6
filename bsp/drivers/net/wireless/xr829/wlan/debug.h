@@ -255,9 +255,9 @@ int xradio_logfile(char *buffer, int buf_len, u8 b_time);
 		if ((level) & dbg_common & XRADIO_DBG_ERROR)      \
 			printk(KERN_ERR "[XRADIO_ERR] " __VA_ARGS__); \
 		else if ((level) & dbg_common & XRADIO_DBG_WARN)  \
-			printk(KERN_ERR "[XRADIO_WRN] " __VA_ARGS__); \
+			printk(KERN_WARNING "[XRADIO_WRN] " __VA_ARGS__); \
 		else if ((level) & dbg_common)                    \
-			printk(KERN_ERR "[XRADIO] " __VA_ARGS__);     \
+			printk(KERN_INFO "[XRADIO] " __VA_ARGS__);     \
 		if ((level) & dbg_logfile)                        \
 			LOG_FILE_VARS(((level)&XRADIO_DBG_ERROR),     \
 				       "[XRADIO_ERR] " __VA_ARGS__);  \
@@ -268,9 +268,9 @@ int xradio_logfile(char *buffer, int buf_len, u8 b_time);
 		if ((level) & dbg_sbus & XRADIO_DBG_ERROR)       \
 			printk(KERN_ERR "[SBUS_ERR] " __VA_ARGS__);  \
 		else if ((level) & dbg_sbus & XRADIO_DBG_WARN)   \
-			printk(KERN_ERR "[SBUS_WRN] " __VA_ARGS__);  \
+			printk(KERN_WARNING "[SBUS_WRN] " __VA_ARGS__);  \
 		else if ((level) & dbg_sbus)                     \
-			printk(KERN_ERR "[SBUS] " __VA_ARGS__);      \
+			printk(KERN_INFO "[SBUS] " __VA_ARGS__);      \
 		if ((level) & dbg_logfile)         \
 			LOG_FILE_VARS(((level)&XRADIO_DBG_ERROR),    \
 				      "[SBUS_ERR] " __VA_ARGS__);    \
@@ -281,9 +281,9 @@ int xradio_logfile(char *buffer, int buf_len, u8 b_time);
 		if ((level) & dbg_txrx & XRADIO_DBG_ERROR)       \
 			printk(KERN_ERR "[TXRX_ERR] " __VA_ARGS__);  \
 		else if ((level) & dbg_txrx & XRADIO_DBG_WARN)   \
-			printk(KERN_ERR "[TXRX_WRN] " __VA_ARGS__);  \
+			printk(KERN_WARNING "[TXRX_WRN] " __VA_ARGS__);  \
 		else if ((level) & dbg_txrx)                     \
-			printk(KERN_ERR "[TXRX] " __VA_ARGS__);      \
+			printk(KERN_INFO "[TXRX] " __VA_ARGS__);      \
 		if ((level) & dbg_logfile)         \
 			LOG_FILE_VARS(((level)&XRADIO_DBG_ERROR),  \
 				      "[TXRX_ERR] " __VA_ARGS__);  \
@@ -294,9 +294,9 @@ int xradio_logfile(char *buffer, int buf_len, u8 b_time);
 		if ((level) & dbg_bh & XRADIO_DBG_ERROR)       \
 			printk(KERN_ERR "[BH_ERR] " __VA_ARGS__);  \
 		else if ((level) & dbg_bh & XRADIO_DBG_WARN)   \
-			printk(KERN_ERR "[BH_WRN] " __VA_ARGS__);  \
+			printk(KERN_WARNING "[BH_WRN] " __VA_ARGS__);  \
 		else if ((level) & dbg_bh)                     \
-			printk(KERN_ERR "[BH] " __VA_ARGS__);      \
+			printk(KERN_INFO "[BH] " __VA_ARGS__);      \
 		if ((level) & dbg_logfile)         \
 			LOG_FILE_VARS(((level)&XRADIO_DBG_ERROR), \
 				      "[BH_ERR] " __VA_ARGS__);   \
@@ -307,9 +307,9 @@ int xradio_logfile(char *buffer, int buf_len, u8 b_time);
 		if ((level) & dbg_wsm & XRADIO_DBG_ERROR)       \
 			printk(KERN_ERR "[WSM_ERR] " __VA_ARGS__);  \
 		else if ((level) & dbg_wsm & XRADIO_DBG_WARN)   \
-			printk(KERN_ERR "[WSM_WRN] " __VA_ARGS__);  \
+			printk(KERN_WARNING "[WSM_WRN] " __VA_ARGS__);  \
 		else if ((level) & dbg_wsm)          \
-			printk(KERN_ERR "[WSM] " __VA_ARGS__); \
+			printk(KERN_INFO "[WSM] " __VA_ARGS__); \
 		if ((level) & dbg_logfile)         \
 			LOG_FILE_VARS(((level)&XRADIO_DBG_ERROR), \
 				      "[WSM_ERR] " __VA_ARGS__);      \
@@ -320,9 +320,9 @@ int xradio_logfile(char *buffer, int buf_len, u8 b_time);
 		if ((level) & dbg_sta & XRADIO_DBG_ERROR)       \
 			printk(KERN_ERR "[STA_ERR] " __VA_ARGS__);  \
 		else if ((level) & dbg_sta & XRADIO_DBG_WARN)   \
-			printk(KERN_ERR "[STA_WRN] " __VA_ARGS__);  \
+			printk(KERN_WARNING "[STA_WRN] " __VA_ARGS__);  \
 		else if ((level) & dbg_sta)          \
-			printk(KERN_ERR "[STA] " __VA_ARGS__); \
+			printk(KERN_INFO "[STA] " __VA_ARGS__); \
 		if ((level) & dbg_logfile)         \
 			LOG_FILE_VARS(((level)&XRADIO_DBG_ERROR),  \
 				      "[STA_ERR] " __VA_ARGS__);   \
@@ -333,9 +333,9 @@ int xradio_logfile(char *buffer, int buf_len, u8 b_time);
 		if ((level) & dbg_scan & XRADIO_DBG_ERROR)       \
 			printk(KERN_ERR "[SCAN_ERR] " __VA_ARGS__);  \
 		else if ((level) & dbg_scan & XRADIO_DBG_WARN)   \
-			printk(KERN_ERR "[SCAN_WRN] " __VA_ARGS__);  \
+			printk(KERN_WARNING "[SCAN_WRN] " __VA_ARGS__);  \
 		else if ((level) & dbg_scan)                 \
-			printk(KERN_ERR "[SCAN] " __VA_ARGS__);  \
+			printk(KERN_INFO "[SCAN] " __VA_ARGS__);  \
 		if ((level) & dbg_logfile)         \
 			LOG_FILE_VARS(((level)&XRADIO_DBG_ERROR), \
 				      "[SCAN_ERR] " __VA_ARGS__); \
@@ -346,9 +346,9 @@ int xradio_logfile(char *buffer, int buf_len, u8 b_time);
 		if ((level) & dbg_ap & XRADIO_DBG_ERROR)       \
 			printk(KERN_ERR "[AP_ERR] " __VA_ARGS__);  \
 		else if ((level) & dbg_ap & XRADIO_DBG_WARN)   \
-			printk(KERN_ERR "[AP_WRN] " __VA_ARGS__);  \
+			printk(KERN_WARNING "[AP_WRN] " __VA_ARGS__);  \
 		else if ((level) & dbg_ap)                \
-			printk(KERN_ERR "[AP] " __VA_ARGS__); \
+			printk(KERN_INFO "[AP] " __VA_ARGS__); \
 		if ((level) & dbg_logfile)         \
 			LOG_FILE_VARS(((level)&XRADIO_DBG_ERROR), \
 				      "[AP_ERR] " __VA_ARGS__);   \
@@ -359,9 +359,9 @@ int xradio_logfile(char *buffer, int buf_len, u8 b_time);
 		if ((level) & dbg_pm & XRADIO_DBG_ERROR)       \
 			printk(KERN_ERR "[PM_ERR] " __VA_ARGS__);  \
 		else if ((level) & dbg_pm & XRADIO_DBG_WARN)   \
-			printk(KERN_ERR "[PM_WRN] " __VA_ARGS__);  \
+			printk(KERN_WARNING "[PM_WRN] " __VA_ARGS__);  \
 		else if ((level) & dbg_pm)           \
-			printk(KERN_ERR "[PM] " __VA_ARGS__); \
+			printk(KERN_INFO "[PM] " __VA_ARGS__); \
 		if ((level) & dbg_logfile)         \
 			LOG_FILE_VARS(((level)&XRADIO_DBG_ERROR), \
 				      "[PM_ERR] " __VA_ARGS__);   \
@@ -372,9 +372,9 @@ int xradio_logfile(char *buffer, int buf_len, u8 b_time);
 		if ((level) & dbg_itp & XRADIO_DBG_ERROR)       \
 			printk(KERN_ERR "[ITP_ERR] " __VA_ARGS__);  \
 		else if ((level) & dbg_itp & XRADIO_DBG_WARN)   \
-			printk(KERN_ERR "[ITP_WRN] " __VA_ARGS__);  \
+			printk(KERN_WARNING "[ITP_WRN] " __VA_ARGS__);  \
 		else if ((level) & dbg_itp)          \
-			printk(KERN_ERR "[ITP] " __VA_ARGS__); \
+			printk(KERN_INFO "[ITP] " __VA_ARGS__); \
 		if ((level) & dbg_logfile)         \
 			LOG_FILE_VARS(((level)&XRADIO_DBG_ERROR), \
 				      "[ITP_ERR] " __VA_ARGS__);  \
@@ -385,9 +385,9 @@ int xradio_logfile(char *buffer, int buf_len, u8 b_time);
 		if ((level) & dbg_etf & XRADIO_DBG_ERROR)       \
 			printk(KERN_ERR "[ETF_ERR] " __VA_ARGS__);  \
 		else if ((level) & dbg_etf & XRADIO_DBG_WARN)   \
-			printk(KERN_ERR "[ETF_WRN] " __VA_ARGS__);  \
+			printk(KERN_WARNING "[ETF_WRN] " __VA_ARGS__);  \
 		else if ((level) & dbg_etf)          \
-			printk(KERN_ERR "[ETF] " __VA_ARGS__); \
+			printk(KERN_INFO "[ETF] " __VA_ARGS__); \
 		if ((level) & dbg_logfile)         \
 			LOG_FILE_VARS(((level)&XRADIO_DBG_ERROR), \
 				      "[ETF_ERR] " __VA_ARGS__);  \

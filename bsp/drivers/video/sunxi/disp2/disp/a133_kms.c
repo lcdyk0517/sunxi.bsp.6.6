@@ -63,10 +63,10 @@ static int a133_mode_init(struct a133_kms *v, struct device *dev)
 	struct drm_display_mode *m = &v->mode;
 	struct device_node *lcd;
 	u32 map[4], x, y, ht, vt, hbp, vbp, hspw, vspw, mhz, degree;
-	bool boot_gui = of_machine_is_compatible("powkiddy,v20");
 	int ret;
 
-	if (boot_gui || of_machine_is_compatible("powkiddy,v90s")) {
+	if (of_machine_is_compatible("powkiddy,v20") ||
+	    of_machine_is_compatible("powkiddy,v90s")) {
 		v->panel_width = 640;
 		v->panel_height = 480;
 		m->width_mm = 70;
@@ -86,8 +86,7 @@ static int a133_mode_init(struct a133_kms *v, struct device *dev)
 		return -ENODEV;
 	}
 #ifdef CONFIG_AW_DISP2_A133_KMS_ONLY
-	/* Only V20 has a verified U-Boot GUI reservation contract. */
-	v->boot_checked = !boot_gui;
+	v->boot_checked = v->rotate;
 #endif
 
 	if (of_property_read_u32_array(dev->of_node, "fb0_map", map, ARRAY_SIZE(map)) ||

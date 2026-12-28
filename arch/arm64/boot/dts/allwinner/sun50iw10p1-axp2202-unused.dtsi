@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0+
+/* These boards use the PMIC USB input and battery charger only.
+ * Explicitly disable unused MFD children so they are not instantiated
+ * without firmware nodes. The power key and regulators remain available.
+ */
+gpio {
+	compatible = "x-powers,axp2202-gpio";
+	status = "disabled";
+};
+
+gpio-power-supply {
+	compatible = "x-powers,gpio-supply";
+	status = "disabled";
+};
+
+acin-power-supply {
+	compatible = "x-powers,axp2202-acin-power-supply";
+	status = "disabled";
+};
+
+cc-logic {
+	compatible = "x-powers,axp2202-cc-logic";
+	status = "disabled";
+};

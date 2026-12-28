@@ -321,6 +321,7 @@ enum JACK_INSERT_STA {
 struct sunxi_jack_codec_priv {
 	struct regmap *regmap;
 
+	bool headphone_only;
 	bool det_level;
 	unsigned int det_threshold;
 	unsigned int det_debouce_time;

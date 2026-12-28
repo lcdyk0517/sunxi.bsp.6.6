@@ -40,7 +40,7 @@ module_param(etf_enable, int, S_IRUSR);
 static int __init xradio_init(void)
 {
 	int ret = 0;
-	printk(KERN_ERR "======== XRADIO WIFI OPEN ========\n");
+	printk(KERN_INFO "======== XRADIO WIFI OPEN ========\n");
 	ret = ieee80211_init();
 	if (ret) {
 		printk(KERN_ERR "ieee80211_init failed (%d)!\n", ret);
@@ -90,8 +90,9 @@ static void __exit xradio_exit(void)
 exit_end:
 	xradio_core_exit();
 	ieee80211_exit();
-	printk(KERN_ERR "======== XRADIO WIFI CLOSE ========\n");
+	printk(KERN_INFO "======== XRADIO WIFI CLOSE ========\n");
 }
 
-module_init(xradio_init);
+/* Power and rescan SDIO only after the sunxi rfkill and MMC hosts probe. */
+late_initcall_sync(xradio_init);
 module_exit(xradio_exit);

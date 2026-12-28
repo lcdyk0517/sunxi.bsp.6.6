@@ -973,9 +973,15 @@ static int sunxi_jack_codec_init(void *data)
 	INIT_DELAYED_WORK(&jack_codec_priv->plug_process_check_work, sunxi_plug_process_check_work);
 	INIT_DELAYED_WORK(&jack_codec_priv->plug_process_check_again_work,
 			  sunxi_plug_process_check_again_work);
-	regmap_update_bits(regmap, SUNXI_MICBIAS_REG, 0x1 << HMICBIASEN, 0x1 << HMICBIASEN);
-	regmap_update_bits(regmap, SUNXI_MICBIAS_REG, 0x1 << MICADCEN, 0x1 << MICADCEN);
-	regmap_update_bits(regmap, SUNXI_HMIC_CTRL, 0x1 << MIC_DET_IRQ_EN, 0x1 << MIC_DET_IRQ_EN);
+	/* An unwired headset mic can repeatedly trigger the half-insert timer. */
+	if (jack_codec_priv->headphone_only) {
+		regmap_update_bits(regmap, SUNXI_MICBIAS_REG, BIT(HMICBIASEN) | BIT(MICADCEN), 0);
+		regmap_update_bits(regmap, SUNXI_HMIC_CTRL, BIT(MIC_DET_IRQ_EN), 0);
+	} else {
+		regmap_update_bits(regmap, SUNXI_MICBIAS_REG, BIT(HMICBIASEN), BIT(HMICBIASEN));
+		regmap_update_bits(regmap, SUNXI_MICBIAS_REG, BIT(MICADCEN), BIT(MICADCEN));
+		regmap_update_bits(regmap, SUNXI_HMIC_CTRL, BIT(MIC_DET_IRQ_EN), BIT(MIC_DET_IRQ_EN));
+	}
 
 	jack_codec_priv->irq_sta = JACK_IRQ_NULL;
 	jack_codec_priv->irq_time = JACK_IRQ_NORMAL;
@@ -1077,7 +1083,7 @@ static void sunxi_jack_codec_irq_clean(void *data)
 	}
 
 	/* jack mic change */
-	if (jack_state & (1 << MIC_DET_ST)) {
+	if (!jack_codec_priv->headphone_only && (jack_state & BIT(MIC_DET_ST))) {
 		if (jack_codec_priv->jack_type == 0) {
 			/* half-insert: This state is the half-inserted state of
 			 * the headphone. Turn off the IRQ ADC to facilitate subsequent manual
@@ -1230,6 +1236,10 @@ static void sunxi_jack_codec_det_irq_work(void *data, enum snd_jack_types *jack_
 		regmap_update_bits(regmap, SUNXI_HMIC_CTRL,
 				   0x1 << JACK_OUT_IRQ_EN, 0x0 << JACK_OUT_IRQ_EN);
 
+		*jack_type = 0;
+		if (jack_codec_priv->headphone_only)
+			break;
+
 		/* jack unplugged, check mic */
 		regmap_update_bits(regmap, SUNXI_HMIC_CTRL,
 				   0x1 << MIC_DET_IRQ_EN, 0x1 << MIC_DET_IRQ_EN);
@@ -1238,7 +1248,6 @@ static void sunxi_jack_codec_det_irq_work(void *data, enum snd_jack_types *jack_
 		regmap_update_bits(regmap, SUNXI_MICBIAS_REG,
 				   0x1 << HMICBIASEN, 0x1 << HMICBIASEN);
 
-		*jack_type = 0;
 	break;
 	case JACK_IRQ_IN:
 		SND_LOG_DEBUG("jack in\n");
@@ -1246,6 +1255,11 @@ static void sunxi_jack_codec_det_irq_work(void *data, enum snd_jack_types *jack_
 				   0x1 << JACK_IN_IRQ_EN, 0x0 << JACK_IN_IRQ_EN);
 		regmap_update_bits(regmap, SUNXI_HMIC_CTRL,
 				   0x1 << JACK_OUT_IRQ_EN, 0x1 << JACK_OUT_IRQ_EN);
+
+		if (jack_codec_priv->headphone_only) {
+			*jack_type = SND_JACK_HEADPHONE;
+			break;
+		}
 
 		regmap_update_bits(regmap, SUNXI_MICBIAS_REG, 0x1 << HMICBIASEN, 0x1 << HMICBIASEN);
 		regmap_update_bits(regmap, SUNXI_MICBIAS_REG, 0x1 << MICADCEN, 0x1 << MICADCEN);
@@ -2410,6 +2424,7 @@ static void snd_sunxi_dts_params_init(struct platform_device *pdev, struct sunxi
 
 	/* jack param -> codec */
 	SND_LOG_DEBUG("******jack codec param******\n");
+	codec->jack_codec_priv.headphone_only = of_property_read_bool(np, "allwinner,headphone-only");
 	ret = of_property_read_u32(np, "jack-det-level", &temp_val);
 	if (ret < 0) {
 		codec->jack_codec_priv.det_level = 0;
