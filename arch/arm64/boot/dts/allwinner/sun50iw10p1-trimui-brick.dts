@@ -119,6 +119,13 @@
 	lcd_vspw = <4>;
 };
 
+/* The bootloader leaves RST_BUS_DMA asserted. Release it without a
+ * reset pulse so the codec can drain PCM buffers from the first stream.
+ */
+&dma {
+	compatible = "allwinner,dma-v103";
+};
+
 &codec {
 	/* With low-level detection the empty jack reports HEADPHONE. */
 	jack-det-level = <1>;
