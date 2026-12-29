@@ -35,6 +35,12 @@ Keys sharing a channel use one sample per scan and disjoint ranges.
 A missing PWM pulse releases the key. Each capture can wait up to 10 ms.
 forward-home maps sunxi-keyboard KEY_HOME to BTN_MODE on ActionPi only.
 
+On boards with four D-pad keys and no analog left stick, the boolean
+darsos,switchable-dpad exposes dpad_as_stick on the joypad platform device.
+It defaults to 0. Writing 1 routes directions to ABS_X and ABS_Y instead of
+the four D-pad buttons. Opposite directions cancel. Holding MODE temporarily
+restores digital directions for system shortcuts. Capabilities stay fixed.
+
 Use either rumble-gpios or a PWM named "rumble". invert-rumble makes
 full duty the idle state. Do not reuse the motor output for capture.
 
