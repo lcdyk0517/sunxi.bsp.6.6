@@ -61,6 +61,8 @@ struct joypad {
 	struct pwm_device *pwm;
 	struct pwm_state state;
 	bool inverted;
+	bool switchable_dpad;
+	bool dpad_as_stick;
 	struct work_struct rumble;
 	unsigned int level;
 	unsigned int nkeys;
@@ -219,22 +221,79 @@ static int sample_key(struct pad_key *key)
 	return value;
 }
 
+static ssize_t dpad_as_stick_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	struct joypad *pad = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(pad->dpad_as_stick));
+}
+
+static ssize_t dpad_as_stick_store(struct device *dev,
+				   struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	struct joypad *pad = dev_get_drvdata(dev);
+	bool enabled;
+	int ret = kstrtobool(buf, &enabled);
+
+	if (ret)
+		return ret;
+	WRITE_ONCE(pad->dpad_as_stick, enabled);
+	return count;
+}
+static DEVICE_ATTR_RW(dpad_as_stick);
+
+static struct attribute *dpad_attrs[] = {
+	&dev_attr_dpad_as_stick.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(dpad);
+
+static void report_dpad(struct joypad *pad, const bool *dir, bool mode)
+{
+	struct input_dev *input = pad->input;
+	bool stick = READ_ONCE(pad->dpad_as_stick) && !mode;
+	int x = dir[BTN_DPAD_RIGHT - BTN_DPAD_UP] - dir[BTN_DPAD_LEFT - BTN_DPAD_UP];
+	int y = dir[BTN_DPAD_DOWN - BTN_DPAD_UP] - dir[0];
+	int i;
+
+	/* Release the inactive mapping even if a direction is held at switch time. */
+	for (i = BTN_DPAD_UP; i <= BTN_DPAD_RIGHT; i++)
+		input_report_key(input, i, !stick && dir[i - BTN_DPAD_UP]);
+	input_report_abs(input, ABS_X, stick ? x * 32767 : 0);
+	input_report_abs(input, ABS_Y, stick ? y * 32767 : 0);
+}
+
 static void pad_poll(struct input_dev *input)
 {
 	struct joypad *pad = input_get_drvdata(input);
+	bool dir[BTN_DPAD_RIGHT - BTN_DPAD_UP + 1] = {};
+	bool mode = false;
 	int i, value;
 
 	for (i = 0; i < pad->nkeys; i++) {
 		struct pad_key *key = &pad->keys[i];
+		bool pressed;
 
 		/* Sample each resistor ladder or PWM input once per scan. */
 		if (!key->source)
 			key->sample = sample_key(key);
 		value = key->source ? key->source->sample : key->sample;
-		if (value >= 0 || key->pwm)
-			input_report_key(input, key->code, value >= 0 &&
-					 value >= key->low && value < key->high);
+		if (value < 0 && !key->pwm)
+			continue;
+		pressed = value >= 0 && value >= key->low && value < key->high;
+		if (pad->switchable_dpad && key->code >= BTN_DPAD_UP &&
+		    key->code <= BTN_DPAD_RIGHT) {
+			dir[key->code - BTN_DPAD_UP] = pressed;
+			continue;
+		}
+		if (key->code == BTN_MODE)
+			mode = pressed;
+		input_report_key(input, key->code, pressed);
 	}
+	if (pad->switchable_dpad)
+		report_dpad(pad, dir, mode);
 	poll_stick(pad, 0);
 	poll_stick(pad, 2);
 	input_sync(input);
@@ -474,6 +533,14 @@ static int pad_probe(struct platform_device *pdev)
 	ret = setup_sticks(pad);
 	if (ret)
 		return dev_err_probe(dev, ret, "invalid stick configuration\n");
+	pad->switchable_dpad = device_property_read_bool(dev, "darsos,switchable-dpad");
+	if (pad->switchable_dpad) {
+		if (pad->axis[0].adc)
+			return dev_err_probe(dev, -EINVAL, "left stick already wired\n");
+		ret = devm_device_add_groups(dev, dpad_groups);
+		if (ret)
+			return ret;
+	}
 	for_each_available_child_of_node(dev->of_node, child) {
 		ret = setup_key(pad, child);
 		if (!ret && forward && pad->keys[pad->nkeys - 1].code == BTN_MODE)
