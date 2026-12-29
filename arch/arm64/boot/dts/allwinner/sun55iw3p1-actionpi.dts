@@ -117,7 +117,6 @@
 		invert-absrx;
 		invert-absy;
 		invert-absry;
-		invert-rumble;
 		sw1 {
 			gpios = <&pio PE 5 GPIO_ACTIVE_LOW>;
 			label = "GPIO DPAD-UP";
