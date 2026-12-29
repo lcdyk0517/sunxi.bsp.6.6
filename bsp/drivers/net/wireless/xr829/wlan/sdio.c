@@ -54,7 +54,25 @@ static int sdio_data_write(struct sbus_priv *self, unsigned int addr,
 
 static void sdio_lock(struct sbus_priv *self)
 {
-	sdio_claim_host(self->func);
+	/*
+	 * With all interfaces down, mac80211 skips WoW suspend but the RX
+	 * thread still polls the control register. A CMD53 issued while the
+	 * controller is clock gated would hold the host across card resume.
+	 * Never wait with the host claimed. Recheck after claiming it to
+	 * close the race with the last transfer before suspend.
+	 */
+	for (;;) {
+		if (unlikely(READ_ONCE(self->suspended))) {
+			dev_info_once(&self->func->dev,
+				      "deferring SDIO access by %s until resume\n",
+				      current->comm);
+			wait_event(self->resume_wq, !READ_ONCE(self->suspended));
+		}
+		sdio_claim_host(self->func);
+		if (likely(!READ_ONCE(self->suspended)))
+			return;
+		sdio_release_host(self->func);
+	}
 }
 
 static void sdio_unlock(struct sbus_priv *self)
@@ -294,6 +312,8 @@ static int sdio_probe(struct sdio_func *func,
 #endif
 
 	sdio_self.func = func;
+	init_waitqueue_head(&sdio_self.resume_wq);
+	sdio_self.suspended = false;
 	sdio_self.func->card->quirks |= MMC_QUIRK_BROKEN_BYTE_MODE_512;
 	sdio_set_drvdata(func, &sdio_self);
 	sdio_claim_host(func);
@@ -348,6 +368,8 @@ static int sdio_suspend(struct device *dev)
 extern struct xradio_common *g_hw_priv;
 static int sdio_suspend(struct device *dev)
 {
+	struct sdio_func *func = dev_to_sdio_func(dev);
+	struct sbus_priv *self = sdio_get_drvdata(func);
 	int ret = 0;
 	sbus_printk(XRADIO_DBG_NIY, "%s\n", __func__);
 
@@ -359,7 +381,6 @@ static int sdio_suspend(struct device *dev)
 #ifdef CONFIG_XRADIO_ETF
 	ret = xradio_etf_suspend();
 	if (!ret) {
-		struct sdio_func *func = dev_to_sdio_func(dev);
 		ret = sdio_set_host_pm_flags(func, MMC_PM_KEEP_POWER);
 		if (ret) {
 			xradio_etf_resume();
@@ -369,18 +390,29 @@ static int sdio_suspend(struct device *dev)
 		sbus_printk(XRADIO_DBG_ERROR, "xradio_etf_suspend failed\n");
 	}
 #else
-	struct sdio_func *func = dev_to_sdio_func(dev);
 	ret = sdio_set_host_pm_flags(func, MMC_PM_KEEP_POWER);
 	if (ret) {
 		sbus_printk(XRADIO_DBG_ERROR, "set MMC_PM_KEEP_POWER error\n");
 	}
 #endif
 
+	if (!ret) {
+		/* Drain in-flight I/O before the parent can suspend. */
+		sdio_claim_host(func);
+		WRITE_ONCE(self->suspended, true);
+		sdio_release_host(func);
+	}
+
 	return ret;
 }
 
 static int sdio_resume(struct device *dev)
 {
+	struct sbus_priv *self = sdio_get_drvdata(dev_to_sdio_func(dev));
+
+	/* The card is ready here, including on suspend rollback. */
+	WRITE_ONCE(self->suspended, false);
+	wake_up_all(&self->resume_wq);
 	sbus_printk(XRADIO_DBG_NIY, "%s\n", __func__);
 #ifdef CONFIG_XRADIO_ETF
 	xradio_etf_resume();

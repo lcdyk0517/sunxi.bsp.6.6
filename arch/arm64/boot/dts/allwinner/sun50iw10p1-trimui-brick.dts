@@ -36,6 +36,15 @@
 	};
 };
 
+/* A wake press must not trigger another suspend through logind. */
+&twi6 {
+	pmu@34 {
+		powerkey {
+			darsos,consume-wakeup-key;
+		};
+	};
+};
+
 /* The stock Brick drives a single addressable RGB chain on PE5. */
 &ledc {
 	ledc-supply = <&reg_led_5v>;

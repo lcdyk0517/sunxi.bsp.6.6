@@ -49,6 +49,8 @@ struct sbus_priv {
 	sbus_irq_handler      irq_handler;
 	void                 *irq_priv;
 	wait_queue_head_t     init_wq;
+	wait_queue_head_t     resume_wq;
+	bool                  suspended;
 	int                   load_state;
 	u32                  *val32_r;
 	u32                  *val32_w;
