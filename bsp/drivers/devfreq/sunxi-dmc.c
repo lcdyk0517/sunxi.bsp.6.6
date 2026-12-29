@@ -37,6 +37,9 @@
 
 static bool v20_manual;
 module_param(v20_manual, bool, 0444);
+static bool tsp_manual;
+module_param(tsp_manual, bool, 0444);
+MODULE_PARM_DESC(tsp_manual, "Start Smart Pro LPDDR4 devfreq in userspace at the boot rate");
 
 struct sunxi_dmcfreq {
 	struct device *dev;
@@ -46,6 +49,8 @@ struct sunxi_dmcfreq {
 	struct clk *dmc_clk;
 	struct devfreq_event_dev *edev;
 	struct mutex lock;
+	bool tsp_lpddr4;
+	bool tsp_failed;
 
 	int input_boost_enable;
 	int input_boost_time;
@@ -99,7 +104,9 @@ static void sunxi_boost_work_events(struct work_struct *work)
 	}
 
 	mutex_lock(&(dmcfreq->devfreq)->lock);
-	update_devfreq(dmcfreq->devfreq);
+	if (!dmcfreq->tsp_failed &&
+	    (!dmcfreq->tsp_lpddr4 || !atomic_read(&dmcfreq->devfreq->suspend_count)))
+		update_devfreq(dmcfreq->devfreq);
 	mutex_unlock(&(dmcfreq->devfreq)->lock);
 
 change_time:
@@ -208,6 +215,17 @@ static int sunxi_dmc_target(struct device *dev,
 	if (dmcfreq->rate == target_rate)
 		return 0;
 
+	/* The devfreq lock serializes targets. After a failed Smart Pro
+	 * transition, report the actual, fixed clock to the polling worker.
+	 * Explicit requests (including suspend) must still see the failure.
+	 */
+	if (dmcfreq->tsp_failed) {
+		*freq = dmcfreq->rate;
+		if (dmcfreq->devfreq && current_work() == &dmcfreq->devfreq->work.work)
+			return 0;
+		return -EIO;
+	}
+
 	start_time = ktime_get();
 	last_rate_tmp = dmcfreq->rate;
 	/* start frequency scaling */
@@ -216,10 +234,15 @@ static int sunxi_dmc_target(struct device *dev,
 	if (rc)
 		goto out;
 
-	timeout = 200;
+	/* clk_change_rate() discards the provider's set_rate error. The
+	 * Smart Pro CCU already waited for the asynchronous SCP command,
+	 * so check the uncached divider once without another sleep loop.
+	 */
+	timeout = dmcfreq->tsp_lpddr4 ? 0 : 200;
 	while ((dmcfreq->rate = clk_get_rate(dmcfreq->dmc_clk)) != target_rate) {
 		if (!timeout) {
-			sunxi_err(dev, "change dram clock error!\n");
+			if (!dmcfreq->tsp_lpddr4)
+				sunxi_err(dev, "change dram clock error!\n");
 			rc = -ETIMEDOUT;
 			goto out;
 		}
@@ -233,6 +256,12 @@ static int sunxi_dmc_target(struct device *dev,
 	devfreq_event_enable_edev(dmcfreq->edev);
 
 out:
+	if (rc && dmcfreq->tsp_lpddr4) {
+		dmcfreq->tsp_failed = true;
+		*freq = clk_get_rate(dmcfreq->dmc_clk);
+		dev_err(dev, "Smart Pro DFS disabled after request for %lu Hz, read %lu Hz (%d)\n",
+			target_rate, *freq, rc);
+	}
 	mutex_unlock(&dmcfreq->lock);
 	end_time = ktime_get();
 	sunxi_get_freq_info(dev, NULL, start_time, end_time, last_rate_tmp, target_rate);
@@ -302,6 +331,8 @@ static int sunxi_dmc_add_opps(struct sunxi_dmcfreq *dmc, u32 dram_div)
 		if (!i && dram_div == 0x07050403 && rate == (3072000000UL / 11) &&
 		    of_machine_is_compatible("trimui,brick") &&
 		    clk_round_rate(dmc->dmc_clk, ULONG_MAX) == 768000000)
+			count = 8;
+		if (!i && rate == 288000000 && of_machine_is_compatible("trimui,smart-pro"))
 			count = 8;
 		if (rate <= prev || rate > dmc->rate)
 			return -EINVAL;
@@ -375,6 +406,13 @@ static int sunxi_dmcfreq_probe(struct platform_device *pdev)
 	 */
 	if (of_machine_is_compatible("powkiddy,v20") ||
 	    of_machine_is_compatible("powkiddy,v90s")) {
+		long lowest = clk_round_rate(dmcfreq->dmc_clk, 1);
+
+		if (lowest != 396000000 && lowest != 316800000) {
+			dev_info(dev, "DRAM fixed at %lu Hz (no matching Powkiddy DDR3 profile)\n",
+				 dmcfreq->rate);
+			return -ENODEV;
+		}
 		if (dram_div != 0x07050403)
 			return dev_err_probe(dev, -EINVAL, "unexpected DDR3 dividers %#x\n",
 					     dram_div);
@@ -384,11 +422,30 @@ static int sunxi_dmcfreq_probe(struct platform_device *pdev)
 		unsigned long lowest = dmcfreq->rate == 768000000 ? (3072000000UL / 11) : 336000000;
 
 		/* A rejected handoff exposes only the fixed boot rate. */
+		if (clk_round_rate(dmcfreq->dmc_clk, lowest) != lowest) {
+			dev_info(dev, "DRAM fixed at %lu Hz (no matching Brick LPDDR3 profile)\n",
+				 dmcfreq->rate);
+			return -ENODEV;
+		}
 		if (dram_div != 0x07050403 ||
-		    (dmcfreq->rate != 672000000 && dmcfreq->rate != 768000000) ||
-		    clk_round_rate(dmcfreq->dmc_clk, lowest) != lowest)
+		    (dmcfreq->rate != 672000000 && dmcfreq->rate != 768000000))
 			return dev_err_probe(dev, -EINVAL, "unexpected Brick LPDDR3 profile\n");
 		governor = DEVFREQ_GOV_SIMPLE_ONDEMAND;
+	} else if (of_machine_is_compatible("trimui,smart-pro")) {
+		long lowest = clk_round_rate(dmcfreq->dmc_clk, 1);
+
+		/* Both profiles boot at /4. Only a validated clock provider
+		 * can round down to /8 (four rates) or /11 (eight rates).
+		 */
+		if (dram_div != 0x07050403 || dmcfreq->rate != 792000000 ||
+		    (lowest != 396000000 && lowest != 288000000)) {
+			dev_info(dev, "DRAM fixed at %lu Hz (no matching Smart Pro LPDDR4 profile)\n",
+				 dmcfreq->rate);
+			return -ENODEV;
+		}
+		dmcfreq->tsp_lpddr4 = true;
+		governor = tsp_manual ?
+			DEVFREQ_GOV_USERSPACE : DEVFREQ_GOV_SIMPLE_ONDEMAND;
 	}
 
 	dmcfreq->edev = devfreq_event_get_edev_by_phandle(dev, "devfreq-events", 0);
@@ -477,6 +534,16 @@ static __maybe_unused int sunxi_dmcfreq_suspend(struct device *dev)
 		devfreq_resume_device(dmcfreq->devfreq);
 		sunxi_err(dev, "failed to suspend the devfreq devices\n");
 		return ret;
+	}
+
+	/* Global devfreq_suspend() already attempted the switch and only
+	 * logged errors. A nested suspend returns success even on failure.
+	 */
+	if (dmcfreq->tsp_lpddr4 &&
+	    clk_get_rate(dmcfreq->dmc_clk) != dmcfreq->profile.initial_freq) {
+		devfreq_resume_device(dmcfreq->devfreq);
+		dev_err(dev, "Smart Pro DRAM not at boot rate, refusing suspend\n");
+		return -EIO;
 	}
 
 	ret = devfreq_event_disable_edev(dmcfreq->edev);

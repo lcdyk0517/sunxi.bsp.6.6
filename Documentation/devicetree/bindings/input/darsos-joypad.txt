@@ -65,6 +65,11 @@ joypad {
 Serial controllers
 ------------------
 
+If the controller halves need enable lines, list them in enable-gpios
+on the shared joypad node. The driver keeps these lines inactive for
+10 ms at probe, then asserts them before the UARTs open. Use the
+polarity flags for each line.
+
 Enable SERIAL_DEV_BUS and SERIAL_DEV_CTRL_TTYPORT. Under each 19200 baud
 UART add one child with compatible "trimui,tsp-pad" (8 bytes) or
 "trimui,tsps-pad" (20 bytes) and joypad = <&pad> referencing the shared

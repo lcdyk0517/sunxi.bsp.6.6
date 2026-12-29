@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Fixed-mode KMS client of disp2. Only disp2 programs DE, TCON and DSI. */
 #include <linux/dma-fence.h>
+#include <linux/iommu.h>
+#include <linux/memblock.h>
 #include <linux/of.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
@@ -85,9 +87,6 @@ static int a133_mode_init(struct a133_kms *v, struct device *dev)
 	} else {
 		return -ENODEV;
 	}
-#ifdef CONFIG_AW_DISP2_A133_KMS_ONLY
-	v->boot_checked = v->rotate;
-#endif
 
 	if (of_property_read_u32_array(dev->of_node, "fb0_map", map, ARRAY_SIZE(map)) ||
 	    map[0] || map[1] != 1 || map[2] || map[3] != 16)
@@ -446,6 +445,16 @@ int a133_kms_init(struct device *dev)
 	ret = a133_mode_init(v, dev);
 	if (ret)
 		return ret;
+
+#ifdef CONFIG_IOMMU_DMA
+	/* PRIME exports these pages to GE8300, which uses direct 32-bit DMA.
+	 * A low display IOVA alone says nothing about the physical address.
+	 */
+	if (dev->iommu && max_pfn > PHYS_PFN(SZ_4G)) {
+		dev->iommu->dma32_pages = true;
+		dev_info(dev, "using DMA32 backing pages for GE8300 PRIME buffers\n");
+	}
+#endif
 
 #ifndef CONFIG_AW_DISP2_A133_KMS_ONLY
 	v->fb0 = a133_fb_base();

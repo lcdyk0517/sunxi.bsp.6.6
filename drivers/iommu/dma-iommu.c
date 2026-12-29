@@ -789,8 +789,12 @@ static struct page **__iommu_dma_alloc_pages(struct device *dev,
 	if (!pages)
 		return NULL;
 
-	/* IOMMU can map any pages, so himem can also be used here */
-	gfp |= __GFP_NOWARN | __GFP_HIGHMEM;
+	/* A shared buffer may also be mapped by a device without an IOMMU. */
+	gfp |= __GFP_NOWARN;
+	if (dev->iommu->dma32_pages)
+		gfp = (gfp & ~GFP_ZONEMASK) | GFP_DMA32;
+	else
+		gfp |= __GFP_HIGHMEM;
 
 	while (count) {
 		struct page *page = NULL;
@@ -1512,6 +1516,9 @@ static void *iommu_dma_alloc(struct device *dev, size_t size,
 		return iommu_dma_alloc_remap(dev, size, handle, gfp,
 				dma_pgprot(dev, PAGE_KERNEL, attrs), attrs);
 	}
+
+	if (dev->iommu->dma32_pages)
+		gfp = (gfp & ~GFP_ZONEMASK) | GFP_DMA32;
 
 	if (IS_ENABLED(CONFIG_DMA_DIRECT_REMAP) &&
 	    !gfpflags_allow_blocking(gfp) && !coherent)

@@ -427,15 +427,21 @@
 &gpu {
 	gpu_idle = <0>;
 	dvfs_status = <1>;
-	pll_rate = <504000>;
+	/* The supply is fixed. Expose boost clocks without raising the default cap. */
+	pll_rate = <576000>;
 	independent_power = <0>;
 	operating-points = <
-		/* KHz    uV */
+		576000 950000
+		540000 950000
 		504000 950000
-		472500 950000
-		441000 950000
+		468000 950000
+		288000 950000
+		270000 950000
 		252000 950000
+		234000 950000
 	>;
+	allwinner,initial-max-khz = <504000>;
+	allwinner,ondemand-thresholds = <32 14>;
 };
 
 /* V0.19: A133 internal audio codec (AAUDIO + MACH), speaker PA on PH6 */
@@ -488,7 +494,7 @@
 &sdc1 {
 	status = "okay";
 	bus-width = <4>;
-	/* The 8723DS module powers WLAN before requesting an SDIO scan. */
+	/* XR829 powers WLAN before requesting an SDIO scan. */
 	allwinner,wait-for-rescan;
 	no-mmc;
 	no-sd;
@@ -496,12 +502,24 @@
 	keep-power-in-suspend;
 };
 
+/* Preserve provisioned addresses and derive missing ones from the SoC ID. */
+&addr_mgt {
+	type_addr_wifi = <0>;
+	type_addr_bt = <0>;
+	type_addr_eth = <0>;
+	status = "okay";
+};
+
 &rfkill {
 	status = "okay";
+	/* sunxi-wlan requests the I/O and module supplies on its parent. */
+	axp2202-aldo3-supply = <&reg_aldo3>;
+	axp2202-bldo1-supply = <&reg_bldo1>;
+
 	wlan {
 		compatible = "allwinner,sunxi-wlan";
 		wlan_power = "axp2202-aldo3", "axp2202-bldo1";
-		wlan_power_vol = <3300000 1800000>;
+		wlan_power_vol = <3300000 3300000>;
 		wlan_busnum = <1>;
 		wlan_regon = <&r_pio PL 5 GPIO_ACTIVE_HIGH>;
 		wlan_hostwake = <&r_pio PL 6 GPIO_ACTIVE_HIGH>;

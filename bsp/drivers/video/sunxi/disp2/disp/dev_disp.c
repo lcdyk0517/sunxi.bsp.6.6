@@ -3512,6 +3512,10 @@ static void a133_boot_logo(struct device *dev)
 	} else if (of_machine_is_compatible("trimui,brick")) {
 		if (width != 1024 || height != 768)
 			return;
+	} else if (of_machine_is_compatible("trimui,smart-pro")) {
+		/* U-Boot has already drawn in physical panel orientation. */
+		if (width != 720 || height != 1280)
+			return;
 	} else {
 		return;
 	}

@@ -511,6 +511,7 @@ static void unregister_mode(void *data)
 static int pad_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct gpio_descs *enable;
 	struct device_node *child;
 	struct input_dev *input;
 	struct joypad *pad;
@@ -530,6 +531,17 @@ static int pad_probe(struct platform_device *pdev)
 	device_property_read_u32(dev, "poll-interval", &interval);
 	if (!interval || interval > 1000)
 		return -EINVAL;
+
+	/* Reset both serial controllers before enabling their RX ports. */
+	enable = devm_gpiod_get_array_optional(dev, "enable", GPIOD_OUT_LOW);
+	if (IS_ERR(enable))
+		return dev_err_probe(dev, PTR_ERR(enable), "cannot request controller enables\n");
+	if (enable) {
+		usleep_range(10000, 12000);
+		for (i = 0; i < enable->ndescs; i++)
+			gpiod_set_value_cansleep(enable->desc[i], 1);
+	}
+
 	ret = setup_sticks(pad);
 	if (ret)
 		return dev_err_probe(dev, ret, "invalid stick configuration\n");
@@ -625,18 +637,40 @@ struct pad_port {
 	struct joypad *pad;
 	bool tsps, right;
 	u8 frame[20];
+	u16 center[2];
 	unsigned int used;
 };
 
 static const s8 key_bits[2][2][ARRAY_SIZE(buttons)] = {
 	{
 		{ -1, -1, -1, -1, 0, -1, 1, -1, -1, -1, 7, -1, -1, 2, 5, 3, 4, -1 },
-		{ 4, 5, 2, 3, -1, 0, -1, 1, 6, 7, -1, -1, -1, -1, -1, -1, -1, -1 },
+		/* TSP right UART: B (south) is bit 5, A (east) is bit 4. */
+		{ 5, 4, 2, 3, -1, 0, -1, 1, 6, 7, -1, -1, -1, -1, -1, -1, -1, -1 },
 	}, {
 		{ -1, -1, -1, -1, 10, -1, 12, -1, -1, -1, 16, 14, -1, 4, 5, 6, 7, -1 },
 		{ 0, 8, 1, 9, -1, 11, -1, 13, 2, 3, -1, -1, 15, -1, -1, -1, -1, -1 },
 	},
 };
+
+/* Both Smart Pro sticks count down towards the right and downwards.
+ * Their 12-bit ADCs travel just over 1024 counts either side of neutral.
+ * Accept a small initial centre offset, but not a stick held at an edge.
+ */
+static int tsp_stick_axis(struct pad_port *port, int axis, int raw)
+{
+	const int deadzone = 96, travel = 1024;
+	int delta, value;
+
+	if (!port->center[axis])
+		port->center[axis] = abs(raw - 2048) <= 192 ? raw : 2048;
+	delta = port->center[axis] - raw;
+	if (abs(delta) <= deadzone)
+		return 0;
+
+	value = (min(abs(delta), travel) - deadzone) * 32767 /
+		(travel - deadzone);
+	return delta < 0 ? -value : value;
+}
 
 static void report_frame(struct pad_port *port)
 {
@@ -658,7 +692,8 @@ static void report_frame(struct pad_port *port)
 				   256 * p[off] + p[off + 1];
 		if (raw <= 4095)
 			input_report_abs(input, axes[2 * port->right + i],
-					 (raw - 2048) * 16);
+					 port->tsps ? (raw - 2048) * 16 :
+					 tsp_stick_axis(port, i, raw));
 	}
 	input_sync(input);
 	mutex_unlock(&port->pad->frame_lock);

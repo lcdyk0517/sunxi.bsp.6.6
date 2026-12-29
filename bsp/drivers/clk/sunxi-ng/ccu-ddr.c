@@ -55,6 +55,8 @@ struct sunxi_ddrclk {
 	unsigned int	dram_div;
 	bool		powkiddy_ddr3;
 	bool		brick_lpddr3;
+	bool		tsp_lpddr4;
+	bool		tsp_failed;
 	bool		dfs8;
 	struct clk_hw	hw;
 	struct mutex  ddrfreq_lock;
@@ -68,6 +70,12 @@ struct sunxi_ddrclk {
  * dividers. Indices 4..7 are requests to stage and calibrate a new timing. */
 static bool brick_dfs8;
 module_param(brick_dfs8, bool, 0444);
+/* Both Smart Pro SCP builds use the same Boot0 handoff. Require the
+ * matching firmware profile explicitly, even for the four trained slots.
+ */
+static unsigned int tsp_dfs;
+module_param(tsp_dfs, uint, 0444);
+MODULE_PARM_DESC(tsp_dfs, "Smart Pro LPDDR4 SCP profile (4 or 8, default fixed)");
 static bool v20_dfs8;
 /* Keep existing V20 bootargs working. */
 module_param(v20_dfs8, bool, 0444);
@@ -92,13 +100,29 @@ static const struct a133_slot brick_rates[] = {
 	{ BRICK_RATE(5), 1 }, { BRICK_RATE(4), 0 },
 };
 
+/* As on Brick, IDs 0..3 select /4, /5, /6, /8 and the SCP stages
+ * /7, /9, /10, /11 in slot 3. All eight use PLL_DDR, never PERI1.
+ */
+#define TSP_PLL_HZ 1584000000UL
+#define TSP_RATE(div) (TSP_PLL_HZ * 2 / (div))
+static const struct a133_slot tsp_rates[] = {
+	{ TSP_RATE(11), 7 }, { TSP_RATE(10), 6 }, { TSP_RATE(9), 5 },
+	{ TSP_RATE(8), 3 }, { TSP_RATE(7), 4 }, { TSP_RATE(6), 2 },
+	{ TSP_RATE(5), 1 }, { TSP_RATE(4), 0 },
+};
+
 static const struct a133_slot *dfs_slot(struct sunxi_ddrclk *ddrclk, unsigned long rate)
 {
+	const struct a133_slot *rates = v20_rates;
 	unsigned int i;
 
-	const struct a133_slot *rates = ddrclk->brick_lpddr3 ? brick_rates : v20_rates;
-
 	BUILD_BUG_ON(ARRAY_SIZE(brick_rates) != ARRAY_SIZE(v20_rates));
+	BUILD_BUG_ON(ARRAY_SIZE(tsp_rates) != ARRAY_SIZE(v20_rates));
+	if (ddrclk->brick_lpddr3)
+		rates = brick_rates;
+	else if (ddrclk->tsp_lpddr4)
+		rates = tsp_rates;
+
 	for (i = 0; i + 1 < ARRAY_SIZE(v20_rates); ++i)
 		if (rate <= rates[i].hz)
 			break;
@@ -134,7 +158,7 @@ static unsigned long sunxi_ddr_clk_recalc_rate(struct clk_hw *hw,
 
 	reg_val = readl_relaxed(ddrclk->ccmu_base + plat_data->dram_clk_reg_offset);
 
-	if (ddrclk->dfs8 && !ddrclk->brick_lpddr3 && (reg_val & GENMASK(25, 24)) == BIT(24))
+	if (ddrclk->dfs8 && ddrclk->powkiddy_ddr3 && (reg_val & GENMASK(25, 24)) == BIT(24))
 		rate = 2400000000UL; /* PERI1(2X) times the A133 PHY factor */
 
 	div = (reg_val >> plat_data->div_shift) & GENMASK(plat_data->div_width - 1, 0);
@@ -229,20 +253,33 @@ static int sunxi_ddr_clk_set_rate(struct clk_hw *hw, unsigned long drate,
 	}
 	DBG("drate:%ldM\n", drate / 1000000);
 	mutex_lock(&ddrclk->ddrfreq_lock);
+	if (ddrclk->tsp_lpddr4 &&
+	    (ddrclk->tsp_failed || prate != TSP_PLL_HZ ||
+	     (readl(ddrclk->ccmu_base + plat_data->dram_clk_reg_offset) & GENMASK(25, 24)))) {
+		ret = -EIO;
+		goto out;
+	}
 	set_ddrfreq(ddrclk, freq_id);
-	if (ddrclk->powkiddy_ddr3 || ddrclk->brick_lpddr3) {
+	if (ddrclk->powkiddy_ddr3 || ddrclk->brick_lpddr3 || ddrclk->tsp_lpddr4) {
 		/* The A133 monitor posts 0x96 asynchronously. Its return byte is not
 		 * a completion status. Wait for the hardware divider instead.
 		 */
 		ret = read_poll_timeout(sunxi_ddr_clk_recalc_rate, rate, rate == drate,
 					200, 50000, false, hw, prate);
-		if (ret)
+		if (ret) {
+			/* A mismatched Smart Pro SCP can reject extended commands.
+			 * Do not queue more requests after an unconfirmed switch.
+			 */
+			if (ddrclk->tsp_lpddr4)
+				ddrclk->tsp_failed = true;
 			dev_err_ratelimited(ddrclk->dev,
 					    "DDR slot %u timed out, got %lu Hz\n",
 					    freq_id, rate);
+		}
 	}
 	if (!ret)
 		ddrclk->dram_clk = drate;
+out:
 	mutex_unlock(&ddrclk->ddrfreq_lock);
 
 	return ret;
@@ -287,6 +324,34 @@ static const struct of_device_id clk_ddr_of_match[] = {
 	{ },
 };
 MODULE_DEVICE_TABLE(of, clk_ddr_of_match);
+
+static bool a133_dfs_capacity(u32 para2)
+{
+	/* Boot0 encodes MiB in the high half and dual rank in bit 12. */
+	u32 size = para2 & ~BIT(12);
+
+	return size == 0x04000000 || size == 0x08000000 || size == 0x10000000;
+}
+
+static bool tsp_dfs_handoff(struct device_node *dram, struct sunxi_ddrclk *ddrclk)
+{
+	u32 tpr13, type, para1, para2;
+
+	/* Boot0 detects row count, rank count and capacity. Accept only
+	 * complete LPDDR4 geometry pairs recognized by the Smart Pro SCP.
+	 */
+	return (tsp_dfs == 4 || tsp_dfs == 8) &&
+	       ddrclk->dram_clk == 792 && ddrclk->dram_div == 0x07050403 &&
+	       !of_property_read_u32(dram, "dram_para[01]", &type) && type == 8 &&
+	       !of_property_read_u32(dram, "dram_para[06]", &para1) &&
+	       !of_property_read_u32(dram, "dram_para[07]", &para2) &&
+	       ((para1 == 0x30ea && para2 == 0x04001000) ||
+		(para1 == 0x30fa && para2 == 0x04000000) ||
+		(para1 == 0x30fa && para2 == 0x08001000) ||
+		(para1 == 0x310a && para2 == 0x08000000) ||
+		(para1 == 0x310a && para2 == 0x10001000)) &&
+	       !of_property_read_u32(dram, "dram_para[30]", &tpr13) && (tpr13 & BIT(2));
+}
 
 static int ddr_clock_probe(struct platform_device *pdev)
 {
@@ -340,12 +405,20 @@ static int ddr_clock_probe(struct platform_device *pdev)
 	ddrclk->powkiddy_ddr3 = of_machine_is_compatible("powkiddy,v20") ||
 				     of_machine_is_compatible("powkiddy,v90s");
 	ddrclk->brick_lpddr3 = of_machine_is_compatible("trimui,brick");
+	ddrclk->tsp_lpddr4 = of_machine_is_compatible("trimui,smart-pro");
+	if (ddrclk->tsp_lpddr4 && !tsp_dfs_handoff(dram_np, ddrclk)) {
+		if (tsp_dfs || ddrclk->dram_div)
+			dev_warn(dev, "Smart Pro LPDDR4 profile mismatch, keeping boot rate\n");
+		ddrclk->dram_div = 0;
+	}
 	if ((ddrclk->powkiddy_ddr3 || ddrclk->brick_lpddr3) && ddrclk->dram_div) {
-		u32 tpr13, type;
+		u32 tpr13, type, para2;
 
-		/* Match the SCP checks even for direct clock consumers. */
+		/* The SCP checks the active ranks against the memory controller. */
 		if (of_property_read_u32(dram_np, "dram_para[30]", &tpr13) ||
 		    of_property_read_u32(dram_np, "dram_para[01]", &type) ||
+		    of_property_read_u32(dram_np, "dram_para[07]", &para2) ||
+		    !a133_dfs_capacity(para2) ||
 		    !(tpr13 & BIT(2)) || type != (ddrclk->brick_lpddr3 ? 7 : 3) ||
 		    ddrclk->dram_clk != (ddrclk->brick_lpddr3 ? (brick_dfs8 ? 768 : 672) : 792) ||
 		    ddrclk->dram_div != 0x07050403) {
@@ -366,6 +439,17 @@ static int ddr_clock_probe(struct platform_device *pdev)
 		sunxi_err(&pdev->dev, "clk_get pll_ddr failed\n");
 		ret = -ENODEV;
 		goto out;
+	}
+
+	if (ddrclk->tsp_lpddr4 && ddrclk->dram_div) {
+		if (clk_get_rate(parent_clk) != TSP_PLL_HZ ||
+		    (readl(ddrclk->ccmu_base + 0x800) & 0x0300001f) != 3) {
+			dev_warn(dev, "unexpected Smart Pro DRAM clock, keeping boot rate\n");
+			ddrclk->dram_div = 0;
+		} else {
+			ddrclk->dfs8 = tsp_dfs == 8;
+			dev_info(dev, "Smart Pro %u-rate LPDDR4 profile enabled\n", tsp_dfs);
+		}
 	}
 
 	if (ddrclk->brick_lpddr3 && ddrclk->dram_div &&

@@ -61,25 +61,6 @@
 	status = "okay";
 };
 
-/* Preserve provisioned addresses and derive missing ones from the SoC ID. */
-&addr_mgt {
-	type_addr_wifi = <0>;
-	type_addr_bt = <0>;
-	type_addr_eth = <0>;
-	status = "okay";
-};
-
-&rfkill {
-	/* sunxi-wlan requests both supplies on the parent platform device. */
-	axp2202-aldo3-supply = <&reg_aldo3>;
-	axp2202-bldo1-supply = <&reg_bldo1>;
-
-	wlan {
-		/* Brick uses 3.3 V for both WLAN I/O and module power. */
-		wlan_power_vol = <3300000 3300000>;
-	};
-};
-
 /* Only source VBUS when the OTG adapter pulls PH8 low. */
 &usbc0 {
 	usb_port_type = <2>;
@@ -114,24 +95,6 @@
 	status = "okay";
 	drvvbus-supply = <&reg_usb1_vbus>;
 	hci-supply = <&reg_cldo3>;
-};
-
-&gpu {
-	/* Fixed supply. Keep the current 504 MHz cap until explicitly raised. */
-	pll_rate = <576000>;
-	allwinner,initial-max-khz = <504000>;
-	/* A vsynced 1024x768 frame only keeps GE8300 busy for part of a refresh. */
-	allwinner,ondemand-thresholds = <32 14>;
-	operating-points = <
-		576000 950000
-		540000 950000
-		504000 950000
-		468000 950000
-		288000 950000
-		270000 950000
-		252000 950000
-		234000 950000
-	>;
 };
 
 &disp {

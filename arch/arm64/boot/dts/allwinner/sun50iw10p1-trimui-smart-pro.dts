@@ -6,8 +6,33 @@
 	model = "TrimUI Smart Pro";
 	compatible = "trimui,smart-pro", "allwinner,sun50iw10p1", "arm,sun50iw10p1";
 
+	/* Stock USB1 host VBUS is switched by PL8, independently of USB0. */
+	reg_usb1_vbus: usb1-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "usb1-vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-enable-ramp-delay = <1000>;
+		gpio = <&r_pio PL 8 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/* Stock LEDC enables PD11. Both serial pads also need this rail. */
+	reg_peripheral_5v: regulator-peripheral-5v {
+		compatible = "regulator-fixed";
+		regulator-name = "tsp-peripheral-5v";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&pio PD 11 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
 	pad: joypad {
 		compatible = "darsos-joypad";
+		enable-gpios = <&pio PD 14 GPIO_ACTIVE_HIGH>,
+			       <&pio PD 18 GPIO_ACTIVE_HIGH>;
 	};
 	trimui_battery: axp2202-parameter {
 		select = "battery-model";
@@ -15,6 +40,29 @@
 			parameter = <0x1f54000 0x1b1e280f 0xc1e3202 0x14050a04 0x74fbc80d 0x431036fb 0x4601ea0d 0x2a063605 0xf40ab50f 0x420ee609 0x9a0e420e 0x3b042d04 0x2309180e 0x90e0408 0xf70dda0d 0xd003bb03 0x9d087f0d 0x6a0d5507 0xc2572b27 0x1e0d1408 0xc5987e66 0x4e44381a 0x120af600 0xf600f6 0xfb0000 0xfb0000fb 0xf600 0xf600f6 0xfb0000 0xfb0000fb 0xf600 0xf600f6>;
 		};
 	};
+};
+
+/* Do not deliver the press that woke the system to logind a second time. */
+&twi6 {
+	pmu@34 {
+		powerkey {
+			darsos,consume-wakeup-key;
+		};
+	};
+};
+
+&usbc1 {
+	status = "okay";
+};
+
+&ehci1 {
+	status = "okay";
+	drvvbus-supply = <&reg_usb1_vbus>;
+};
+
+&ohci1 {
+	status = "okay";
+	drvvbus-supply = <&reg_usb1_vbus>;
 };
 
 &disp {
@@ -60,15 +108,5 @@
 	controller {
 		compatible = "trimui,tsp-pad";
 		joypad = <&pad>;
-	};
-};
-
-&pio {
-	controller-enable {
-		gpio-hog;
-		gpios = <PD 14 GPIO_ACTIVE_HIGH>,
-			<PD 18 GPIO_ACTIVE_HIGH>;
-		output-high;
-		line-name = "controller-enable";
 	};
 };
