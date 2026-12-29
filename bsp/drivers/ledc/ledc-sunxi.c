@@ -133,7 +133,7 @@ enum sunxi_ledc_output_mode_val {
 };
 
 struct sunxi_ledc_output_mode {
-	char *str;
+	char str[4];
 	enum sunxi_ledc_output_mode_val val;
 };
 
@@ -239,6 +239,7 @@ struct sunxi_ledc {
 	struct dentry *debugfs_dir;
 	char regulator_id[16];
 	struct regulator *regulator;
+	bool powered;
 	struct reset_control *reset;
 	u32 regs_backup[ARRAY_SIZE(sunxi_ledc_regs_offset)];
 #if IS_ENABLED(CONFIG_ARCH_SUN8IW22)
@@ -252,10 +253,8 @@ static struct class *led_class;
 
 #define sunxi_slave_id(d, s) (((d)<<16) | (s))
 
-#if IS_ENABLED(CONFIG_PM)
 static int sunxi_ledc_power_on(struct sunxi_ledc *led);
 static int sunxi_led_power_off(struct sunxi_ledc *led);
-#endif
 
 static void sunxi_ledc_dump_reg(struct sunxi_ledc *led, u32 offset, u32 len)
 {
@@ -269,7 +268,7 @@ static void sunxi_ledc_dump_reg(struct sunxi_ledc *led, u32 offset, u32 len)
 		cnt += sprintf(buf + cnt, "%08x ", readl(led->base_addr + offset + i));
 
 		if (i % HEXADECIMAL == REG_CL) {
-			pr_warn("%s\n", buf);
+			dev_dbg(led->dev, "%s\n", buf);
 			cnt = 0;
 		}
 	}
@@ -979,7 +978,7 @@ static void sunxi_ledc_trans_data(struct sunxi_ledc *led)
 	struct dma_async_tx_descriptor *dma_desc;
 
 	if (led->length <= SUNXI_LEDC_FIFO_DEPTH) {
-		sunxi_info(led->dev, "cpu xfer\n");
+		dev_dbg(led->dev, "cpu xfer\n");
 		ktime_get_coarse_real_ts64(&(led->start_time));
 		sunxi_ledc_set_time(led);
 		sunxi_ledc_set_output_mode(led, led->output_mode.str);
@@ -1104,7 +1103,7 @@ static int sunxi_ledc_complete(struct sunxi_ledc *led)
 		return -ECOMM;
 	}
 
-	sunxi_info(led->dev, "xfer complete\n");
+	dev_dbg(led->dev, "xfer complete\n");
 
 	spin_lock_irqsave(&led->lock, flags);
 	led->result = 0;
@@ -1210,27 +1209,11 @@ static void sunxi_ledc_irq_deinit(struct sunxi_ledc *led)
 
 static int sunxi_ledc_regulator_request(struct sunxi_ledc *led)
 {
-	if (led->regulator)
+	if (led->regulator || !device_property_present(led->dev, "ledc-supply"))
 		return 0;
 
-	led->regulator = regulator_get(led->dev, "ledc");
-	if (IS_ERR(led->regulator)) {
-		sunxi_err(led->dev, "get supply failed");
-		return -1;
-	}
-
-	return 0;
-}
-
-static int sunxi_ledc_regulator_release(struct sunxi_ledc *led)
-{
-	if (led->regulator == NULL)
-		return 0;
-
-	regulator_put(led->regulator);
-	led->regulator = NULL;
-
-	return 0;
+	led->regulator = devm_regulator_get(led->dev, "ledc");
+	return PTR_ERR_OR_ZERO(led->regulator);
 }
 
 static int sunxi_ledc_dma_get(struct sunxi_ledc *led)
@@ -1251,6 +1234,24 @@ static void sunxi_ledc_dma_put(struct sunxi_ledc *led)
 		dma_release_channel(led->dma_chan);
 		led->dma_chan = NULL;
 	}
+}
+
+/* A switchable strip loses its latched colors when the rail is cut. */
+static int sunxi_ledc_write_frame(struct sunxi_ledc *led)
+{
+	int ret;
+
+	if (led->regulator && led->led_count <= SUNXI_LEDC_FIFO_DEPTH) {
+		if (!memchr_inv(led->data, 0, led->led_count * sizeof(*led->data)))
+			return sunxi_led_power_off(led);
+		if (!led->powered)
+			led->length = led->led_count;
+		ret = sunxi_ledc_power_on(led);
+		if (ret)
+			return ret;
+	}
+	sunxi_ledc_trans_data(led);
+	return sunxi_ledc_complete(led);
 }
 
 static int sunxi_ledc_set_led_brightness(struct led_classdev *led_cdev,
@@ -1286,9 +1287,12 @@ static int sunxi_ledc_set_led_brightness(struct led_classdev *led_cdev,
 
 	led = pcdev_group->private;
 
+	mutex_lock(&led->mutex_lock);
 	old_data = led->data[pcdev_group->led_num];
-	if (((old_data >> shift) & 0xFF) == value)
+	if (((old_data >> shift) & 0xFF) == value) {
+		mutex_unlock(&led->mutex_lock);
 		return 0;
+	}
 
 	if (pinfo->type != LED_TYPE_R)
 		r = pcdev_group->r.cdev.brightness;
@@ -1310,14 +1314,10 @@ static int sunxi_ledc_set_led_brightness(struct led_classdev *led_cdev,
 	if (led->length > SUNXI_LEDC_FIFO_DEPTH) {
 		err = sunxi_ledc_dma_get(led);
 		if (err)
-			return err;
+			goto unlock;
 	}
 
-	sunxi_ledc_trans_data(led);
-	sunxi_info(led->dev, "dump reg:\n");
-	sunxi_ledc_dump_reg(led, 0, 0x30);
-
-	sunxi_ledc_complete(led);
+	err = sunxi_ledc_write_frame(led);
 
 	/* dynamic release dma chan, release at the end of a transmission */
 	if (led->length > SUNXI_LEDC_FIFO_DEPTH)
@@ -1325,7 +1325,9 @@ static int sunxi_ledc_set_led_brightness(struct led_classdev *led_cdev,
 
 	sunxi_debug(led->dev, "num = %03u\n", length);
 
-	return 0;
+unlock:
+	mutex_unlock(&led->mutex_lock);
+	return err;
 }
 
 #if IS_ENABLED(CONFIG_ARCH_SUN8IW22)
@@ -1490,15 +1492,11 @@ static void sunxi_ledc_get_para_from_dts(struct sunxi_ledc *led)
 	led->led_count = 32;
 	err = of_property_read_u32(np, "led_count", &led->led_count);
 
-	err = of_property_read_string(np, "output_mode", &str);
-	if (!err)
-		if (!strncmp(str, "BRG", 3) ||
-			!strncmp(str, "GBR", 3) ||
-			!strncmp(str, "RGB", 3) ||
-			!strncmp(str, "RBG", 3) ||
-			!strncmp(str, "BGR", 3))
-			memcpy(led->output_mode.str, str, 3);
-	memcpy(led->output_mode.str, "GRB", 3);
+	if (of_property_read_string(np, "output_mode", &str) ||
+	    (strcmp(str, "BRG") && strcmp(str, "GBR") &&
+	     strcmp(str, "RGB") && strcmp(str, "RBG") && strcmp(str, "BGR")))
+		str = "GRB";
+	strscpy(led->output_mode.str, str, sizeof(led->output_mode.str));
 	led->output_mode.val = SUNXI_LEDC_OUTPUT_GRB;
 
 	err = of_property_read_string(np, "led_regulator", &str);
@@ -1592,11 +1590,12 @@ static ssize_t sunxi_ledc_show(struct device *dev,
 static ssize_t sunxi_ledc_store(struct device *dev, struct device_attribute *attr,
 			const char *buf, size_t len)
 {
-	u32 i = 0, ret = 0;
+	u32 i;
+	int ret;
 	u32 g = 0, r = 0, b = 0;
 	struct sunxi_ledc *led = dev_get_drvdata(dev);
 
-	if (len < 3 || len > led->led_count * 3) {
+	if (len < 3 || len % 3 || len > led->led_count * 3) {
 		sunxi_err(led->dev, "unexpected ledc len:%zu\n", len);
 		return -EINVAL;
 	}
@@ -1613,11 +1612,12 @@ static ssize_t sunxi_ledc_store(struct device *dev, struct device_attribute *att
 
 	led->length = len/3;
 
-	sunxi_ledc_trans_data(led);
-	ret = sunxi_ledc_complete(led);
+	ret = sunxi_ledc_write_frame(led);
 	mutex_unlock(&led->mutex_lock);
 
-	return ret;
+	if (ret)
+		return ret;
+	return len;
 };
 
 static struct device_attribute sunxi_led_debug_attr[] = {
@@ -1665,11 +1665,6 @@ static int sunxi_ledc_resource_get(struct sunxi_ledc *led)
 		return PTR_ERR(led->base_addr);
 	}
 
-	led->output_mode.str = devm_kzalloc(led->dev, 3, GFP_KERNEL);
-	if (!led->output_mode.str) {
-		return -ENOMEM;
-	}
-
 	err = sunxi_ledc_clk_get(led);
 	if (err) {
 		sunxi_err(led->dev, "ledc clk get failed!\n");
@@ -1677,12 +1672,6 @@ static int sunxi_ledc_resource_get(struct sunxi_ledc *led)
 	}
 
 	sunxi_ledc_get_para_from_dts(led);
-
-	err = sunxi_ledc_regulator_request(led);
-	if (err) {
-		sunxi_err(led->dev, "request regulator failed!\n");
-		return -EINVAL;
-	}
 
 	/* prepare for dma xfer, dynamic apply dma channel */
 	if (led->led_count > SUNXI_LEDC_FIFO_DEPTH) {
@@ -1698,7 +1687,6 @@ static int sunxi_ledc_resource_get(struct sunxi_ledc *led)
 static void sunxi_ledc_resource_put(struct sunxi_ledc *led)
 {
 	sunxi_ledc_dma_put(led);
-	sunxi_ledc_regulator_release(led);
 	sunxi_ledc_clk_put(led);
 }
 
@@ -1706,21 +1694,18 @@ static int sunxi_ledc_hw_init(struct sunxi_ledc *led)
 {
 	u32 ret;
 
-#if IS_ENABLED(CONFIG_PM)
-	ret = sunxi_ledc_power_on(led);
-	if (ret) {
-		sunxi_err(led->dev, "failed to power on\n");
-		return -EINVAL;
+	if (led->led_count > SUNXI_LEDC_FIFO_DEPTH) {
+		ret = sunxi_ledc_power_on(led);
+		if (ret)
+			return ret;
 	}
-#endif
-
-	sunxi_ledc_set_time(led);
 
 	ret = sunxi_ledc_clk_enable(led);
 	if (ret) {
 		sunxi_err(led->dev, "failed to enable clk\n");
 		return -EINVAL;
 	}
+	sunxi_ledc_set_time(led);
 
 	ret = sunxi_ledc_irq_init(led);
 	if (ret) {
@@ -1749,9 +1734,7 @@ static void sunxi_ledc_hw_exit(struct sunxi_ledc *led)
 {
 	sunxi_ledc_irq_deinit(led);
 	sunxi_ledc_clk_disable(led);
-#if IS_ENABLED(CONFIG_PM)
 	sunxi_led_power_off(led);
-#endif
 }
 
 static int sunxi_ledc_probe(struct platform_device *pdev)
@@ -1765,6 +1748,12 @@ static int sunxi_ledc_probe(struct platform_device *pdev)
 
 	led->pdev = pdev;
 	led->dev = &pdev->dev;
+	platform_set_drvdata(pdev, led);
+	mutex_init(&led->mutex_lock);
+
+	ret = sunxi_ledc_regulator_request(led);
+	if (ret)
+		return dev_err_probe(led->dev, ret, "failed to get LED supply\n");
 
 	ret = sunxi_ledc_resource_get(led);
 	if (ret) {
@@ -1799,10 +1788,6 @@ static int sunxi_ledc_probe(struct platform_device *pdev)
 		goto err1;
 	}
 
-	platform_set_drvdata(pdev, led);
-
-	mutex_init(&led->mutex_lock);
-
 	sunxi_info(led->dev, "ledc probe success\n");
 	return 0;
 
@@ -1816,8 +1801,6 @@ static int sunxi_ledc_remove(struct platform_device *pdev)
 {
 	struct sunxi_ledc *led = platform_get_drvdata(pdev);
 
-	mutex_destroy(&led->mutex_lock);
-
 	class_destroy(led_class);
 
 	sunxi_ledc_remove_sysfs(led->pdev);
@@ -1825,6 +1808,7 @@ static int sunxi_ledc_remove(struct platform_device *pdev)
 	sunxi_ledc_hw_exit(led);
 
 	sunxi_ledc_unregister_led_classdev(led);
+	mutex_destroy(&led->mutex_lock);
 
 	sunxi_ledc_resource_put(led);
 
@@ -1872,11 +1856,13 @@ static int sunxi_ledc_gpio_state_select(struct sunxi_ledc *led, char *name)
 	return 0;
 }
 
+#endif
+
 static int sunxi_ledc_power_on(struct sunxi_ledc *led)
 {
 	int err;
 
-	if (led->regulator == NULL)
+	if (!led->regulator || led->powered)
 		return 0;
 
 	err = regulator_enable(led->regulator);
@@ -1884,6 +1870,7 @@ static int sunxi_ledc_power_on(struct sunxi_ledc *led)
 		sunxi_err(led->dev, "enable regulator %s failed!\n", led->regulator_id);
 		return err;
 	}
+	led->powered = true;
 	return 0;
 }
 
@@ -1891,7 +1878,7 @@ static int sunxi_led_power_off(struct sunxi_ledc *led)
 {
 	int err;
 
-	if (led->regulator == NULL)
+	if (!led->regulator || !led->powered)
 		return 0;
 
 	err = regulator_disable(led->regulator);
@@ -1899,9 +1886,11 @@ static int sunxi_led_power_off(struct sunxi_ledc *led)
 		sunxi_err(led->dev, "disable regulator %s failed!\n", led->regulator_id);
 		return err;
 	}
+	led->powered = false;
 	return 0;
 }
 
+#if IS_ENABLED(CONFIG_PM)
 static int sunxi_ledc_suspend(struct device *dev)
 {
 	int err;
@@ -1943,9 +1932,11 @@ static int sunxi_ledc_resume(struct device *dev)
 
 	dev_dbg(led->dev, "[%s] return from standby\n", __func__);
 
-	err = sunxi_ledc_power_on(led);
-	if (err)
-		return err;
+	if (led->led_count > SUNXI_LEDC_FIFO_DEPTH) {
+		err = sunxi_ledc_power_on(led);
+		if (err)
+			return err;
+	}
 
 	err = sunxi_ledc_clk_enable(led);
 	if (err) {
@@ -1960,6 +1951,8 @@ static int sunxi_ledc_resume(struct device *dev)
 	sunxi_ledc_restore_regs(led);
 
 	enable_irq(led->irqnum);
+	if (led->regulator && led->led_count <= SUNXI_LEDC_FIFO_DEPTH)
+		return sunxi_ledc_write_frame(led);
 #if IS_ENABLED(CONFIG_ARCH_SUN8IW22)
 	sunxi_ledc_set_brightness_with_source(&led->pcdev_group[0].r.cdev, led->saved_r, true);
 	sunxi_ledc_set_brightness_with_source(&led->pcdev_group[0].g.cdev, led->saved_g, true);

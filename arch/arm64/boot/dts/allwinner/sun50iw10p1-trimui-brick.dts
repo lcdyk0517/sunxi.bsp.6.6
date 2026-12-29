@@ -7,6 +7,16 @@
 	model = "TrimUI Brick";
 	compatible = "trimui,brick", "allwinner,sun50iw10p1", "arm,sun50iw10p1";
 
+	reg_led_5v: regulator-led-5v {
+		compatible = "regulator-fixed";
+		regulator-name = "brick-led-5v";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&pio PD 11 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <5000>;
+	};
+
 	/* The dedicated host port has its own PL8 switch, separate from USB0 OTG. */
 	reg_usb1_vbus: usb1-vbus {
 		compatible = "regulator-fixed";
@@ -24,6 +34,22 @@
 			parameter = <0x1f54000 0x1b1e280f 0xc1e3202 0x14050a04 0x74fbc80d 0x431036fb 0x4601ea0d 0x2a063605 0xf40ab50f 0x420ee609 0x9a0e420e 0x3b042d04 0x2309180e 0x90e0408 0xf70dda0d 0xd003bb03 0x9d087f0d 0x6a0d5507 0xc2572b27 0x1e0d1408 0xc5987e66 0x4e44381a 0x120af600 0xf600f6 0xfb0000 0xfb0000fb 0xf600 0xf600f6 0xfb0000 0xfb0000fb 0xf600 0xf600f6>;
 		};
 	};
+};
+
+/* The stock Brick drives a single addressable RGB chain on PE5. */
+&ledc {
+	ledc-supply = <&reg_led_5v>;
+	led_count = <23>;
+	output_mode = "RGB";
+	reset_ns = <84>;
+	t1h_ns = <800>;
+	t1l_ns = <450>;
+	t0h_ns = <400>;
+	t0l_ns = <850>;
+	wait_time0_ns = <84>;
+	wait_time1_ns = /bits/ 64 <84>;
+	wait_data_time_ns = <600000>;
+	status = "okay";
 };
 
 /* Preserve provisioned addresses and derive missing ones from the SoC ID. */
@@ -157,12 +183,22 @@
 			linux,code = <KEY_VOLUMEUP>;
 			debounce-interval = <20>;
 		};
+
+		/* Stock Brick reports the FN slider as EV_SW code 1, down = 1. */
+		switch-fn {
+			label = "FN";
+			gpios = <&pio PH 19 GPIO_ACTIVE_HIGH>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_TABLET_MODE>;
+			debounce-interval = <20>;
+		};
 	};
 
 	joypad {
 		compatible = "darsos-joypad";
 		status = "okay";
 		poll-interval = <10>;
+		darsos,switchable-dpad;
 
 		button-b {
 			label = "B";
