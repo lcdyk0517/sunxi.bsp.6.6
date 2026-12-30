@@ -1891,6 +1891,13 @@ static int sunxi_led_power_off(struct sunxi_ledc *led)
 }
 
 #if IS_ENABLED(CONFIG_PM)
+/* Some small strips share an always-on supply with other peripherals. */
+static bool sunxi_ledc_blank_on_suspend(struct sunxi_ledc *led)
+{
+	return led->led_count <= SUNXI_LEDC_FIFO_DEPTH &&
+		device_property_read_bool(led->dev, "darsos,blank-on-suspend");
+}
+
 static int sunxi_ledc_suspend(struct device *dev)
 {
 	int err;
@@ -1907,6 +1914,22 @@ static int sunxi_ledc_suspend(struct device *dev)
 	sunxi_ledc_set_brightness_with_source(&led->pcdev_group[0].g.cdev, LED_OFF, false);
 	sunxi_ledc_set_brightness_with_source(&led->pcdev_group[0].b.cdev, LED_OFF, false);
 #endif
+	if (sunxi_ledc_blank_on_suspend(led)) {
+		u32 saved[SUNXI_LEDC_FIFO_DEPTH];
+		size_t size = led->led_count * sizeof(*led->data);
+
+		mutex_lock(&led->mutex_lock);
+		if (memchr_inv(led->data, 0, size)) {
+			memcpy(saved, led->data, size);
+			memset(led->data, 0, size);
+			led->length = led->led_count;
+			err = sunxi_ledc_write_frame(led);
+			memcpy(led->data, saved, size);
+			if (err)
+				dev_warn(dev, "cannot blank LEDs for suspend: %d\n", err);
+		}
+		mutex_unlock(&led->mutex_lock);
+	}
 	disable_irq_nosync(led->irqnum);
 
 	sunxi_ledc_save_regs(led);
@@ -1951,6 +1974,10 @@ static int sunxi_ledc_resume(struct device *dev)
 	sunxi_ledc_restore_regs(led);
 
 	enable_irq(led->irqnum);
+	if (sunxi_ledc_blank_on_suspend(led)) {
+		led->length = led->led_count;
+		return sunxi_ledc_write_frame(led);
+	}
 	if (led->regulator && led->led_count <= SUNXI_LEDC_FIFO_DEPTH)
 		return sunxi_ledc_write_frame(led);
 #if IS_ENABLED(CONFIG_ARCH_SUN8IW22)
