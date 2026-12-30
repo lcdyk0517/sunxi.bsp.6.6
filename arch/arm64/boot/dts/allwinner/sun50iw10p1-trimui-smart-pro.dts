@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0+
 /dts-v1/;
+#include <dt-bindings/input/input.h>
 #include "sun50iw10p1-trimui.dtsi"
 
 / {
@@ -27,6 +28,21 @@
 		enable-active-high;
 		regulator-boot-on;
 		regulator-always-on;
+	};
+
+	/* The volume keys use LRADC. Keep FN separate from both gamepads. */
+	fn-keys {
+		compatible = "gpio-keys-polled";
+		label = "TrimUI Smart Pro FN";
+		poll-interval = <20>;
+
+		switch-fn {
+			label = "FN";
+			gpios = <&pio PH 19 GPIO_ACTIVE_HIGH>; /* left 0, right 1 */
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_TABLET_MODE>;
+			debounce-interval = <20>;
+		};
 	};
 
 	pad: joypad {
