@@ -11,20 +11,6 @@
 	};
 };
 
-/* U-Boot holds the DMA controller in reset on handoff. The v103
- * variant releases RST_BUS_DMA without pulsing the shared reset.
- */
-&dma {
-	compatible = "allwinner,dma-v103";
-};
-
-&keyboard {
-	key_cnt = <2>;
-	key0 = <720 115>;
-	key1 = <1080 114>;
-	status = "okay";
-};
-
 &soc {
 	gpadc0: gpadc@5070000 {
 		compatible = "allwinner,sunxi-gpadc-v101";
@@ -73,29 +59,4 @@
 		gpios = <&pio PD 20 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 		linux,code = <0x13e>;
 	};
-};
-
-/* disp2 registers the backlight class only for a named PWM. */
-&disp {
-	pwm-names = "backlight";
-};
-
-&lcd0 {
-	lcd_pwm_name = "backlight";
-};
-
-/* Restore the AXP2202 bus in resume_noirq before the wake IRQ is unmasked. */
-&twi6 {
-	no_suspend = <1>;
-
-	pmu@34 {
-		powerkey {
-			darsos,consume-wakeup-key;
-		};
-	};
-};
-
-/* External WLAN uses USB. */
-&sdc1 {
-	status = "disabled";
 };

@@ -31,6 +31,20 @@
 	};
 };
 
+/* U-Boot holds the DMA controller in reset on handoff. The v103
+ * variant releases RST_BUS_DMA without pulsing the shared reset.
+ */
+&dma {
+	compatible = "allwinner,dma-v103";
+};
+
+&keyboard {
+	key_cnt = <2>;
+	key0 = <720 115>;
+	key1 = <1080 114>;
+	status = "okay";
+};
+
 &uart0 {
 	status = "okay";
 };
@@ -40,6 +54,11 @@
 	cd-gpios = <&pio PF 6 GPIO_ACTIVE_LOW>;
 	no-sdio;
 	no-mmc;
+};
+
+/* External WLAN uses USB. */
+&sdc1 {
+	status = "disabled";
 };
 
 &cpu0 {
@@ -138,6 +157,8 @@
 	 * link PWM0 here (channel 0, 50 kHz, normal polarity).
 	 */
 	pwms = <&pwm 0 50000 0>;
+	/* disp2 registers the backlight class only for a named PWM. */
+	pwm-names = "backlight";
 
 	/* v0.15: 6.6 fb_top.c reads framebuffer boot parameters as DT
 	 * properties on the disp node (fb_num/fb_format/fbN_map/fbN_width/
@@ -206,6 +227,7 @@
 	lcd_height = <53>;
 	lcd_backlight = <50>;
 	lcd_pwm_used = <1>;
+	lcd_pwm_name = "backlight";
 	lcd_pwm_ch = <0>;
 	lcd_pwm_freq = <50000>;
 	lcd_pwm_pol = <0>;
@@ -244,6 +266,8 @@
 
 /* AXP2202 PMIC on s_twi0 (twi6) at 0x34; NMI input 0 is active low. */
 &twi6 {
+	/* Restore the AXP2202 bus before unmasking the wake IRQ. */
+	no_suspend = <1>;
 	pinctrl-1 = <&s_twi0_pins_b>;
 	status = "okay";
 	clock-frequency = <200000>;
@@ -273,6 +297,7 @@
 		};
 
 		powerkey {
+			darsos,consume-wakeup-key;
 			status = "okay";
 			compatible = "x-powers,axp2101-pek";
 			pmu_powkey_off_time = <6000>;
