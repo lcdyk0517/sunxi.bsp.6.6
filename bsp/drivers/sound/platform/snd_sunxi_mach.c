@@ -897,7 +897,8 @@ static bool simple_soc_early_jack(struct asoc_simple_priv *priv)
 	       priv->jack_support == JACK_DET_CODEC &&
 	       (of_machine_is_compatible("powkiddy,v20") ||
 		of_machine_is_compatible("powkiddy,v90s") ||
-		of_machine_is_compatible("trimui,brick"));
+		of_machine_is_compatible("trimui,brick") ||
+		of_machine_is_compatible("trimui,smart-pro"));
 }
 
 static int simple_soc_probe(struct snd_soc_card *card)

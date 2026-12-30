@@ -65,6 +65,23 @@
 	drvvbus-supply = <&reg_usb1_vbus>;
 };
 
+/* U-Boot leaves the DMA bus reset asserted. Release it without a pulse. */
+&dma {
+	compatible = "allwinner,dma-v103";
+};
+
+&codec {
+	/* TG5040 has a headphone jack without a microphone contact. */
+	allwinner,headphone-only;
+	jack-det-level = <0>;
+	pa-pin-msleep-0 = <40>;
+	pa-pin-msleep1-0 = <0>;
+	/* Start at unity gain before userspace enables the PH6 amplifier. */
+	dac-dig-vol-l = <159>;
+	dac-dig-vol-r = <159>;
+	lineout-vol = <26>;
+};
+
 &disp {
 	fb0_width = <1280>;
 	fb0_height = <720>;
