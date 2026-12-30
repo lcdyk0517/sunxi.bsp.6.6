@@ -188,6 +188,48 @@ out:
 	spin_unlock_irqrestore(&irq_lock, flags);
 }
 
+/*
+ * A VI1 update can miss the register load. Subsequent disp2 IRQs request
+ * another load but the VI1 dirty bit was cleared by the first write. Once
+ * two valid samples still show the wrong page, replay the same layer once.
+ * Only the IRQ may confirm scanout and signal the original flip event.
+ */
+static bool a133_wait_latch(struct a133_kms *v, u32 addr)
+{
+	unsigned long budget = msecs_to_jiffies(150);
+#ifdef CONFIG_AW_DISP2_A133_KMS_ONLY
+	unsigned long flags, deadline;
+	bool replay;
+
+	/* Exclude enable, the boot GUI handoff and disable. */
+	if (addr && v->front) {
+		deadline = jiffies + budget;
+		if (wait_for_completion_timeout(&v->latched, msecs_to_jiffies(40)))
+			return true;
+
+		spin_lock_irqsave(&irq_lock, flags);
+		replay = v->pending && v->boot_checked && v->readbacks >= 2;
+		spin_unlock_irqrestore(&irq_lock, flags);
+
+		/*
+		 * The atomic tail owns both pages until this wait finishes.
+		 * If the IRQ wins the race, rewriting the same address is
+		 * harmless. Do not rotate again, rearm or reset the deadline.
+		 */
+		if (replay && time_before(jiffies, deadline)) {
+			if (!a133_disp_set(addr, v->panel_width, v->panel_height)) {
+				a133_kms_stage();
+				dev_info_ratelimited(v->drm.dev, "retrying stale VI1 flip\n");
+			}
+		}
+		budget = deadline - jiffies;
+		if ((long)budget <= 0)
+			return false;
+	}
+#endif
+	return wait_for_completion_timeout(&v->latched, budget) != 0;
+}
+
 static int a133_present(struct a133_kms *v, struct drm_framebuffer *fb,
 		       struct drm_pending_vblank_event *event, bool *timed_out)
 {
@@ -235,7 +277,7 @@ static int a133_present(struct a133_kms *v, struct drm_framebuffer *fb,
 	v->pending = true;
 	spin_unlock_irqrestore(&irq_lock, flags);
 
-	if (!wait_for_completion_timeout(&v->latched, msecs_to_jiffies(150))) {
+	if (!a133_wait_latch(v, addr)) {
 		spin_lock_irqsave(&irq_lock, flags);
 		/* A matching interrupt may have won the race with the timer. */
 		if (v->pending) {
