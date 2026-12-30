@@ -3146,9 +3146,23 @@ static int sunxi_twi_runtime_resume(struct device *dev)
 	return 0;
 }
 
-/* fake suspend_noirq function, does nothing and is intended to pair with resume_noirq */
+/*
+ * On TrimUI Smart Pro the AXP IRQ threads still use the PMIC bus in
+ * suspend_late. Wait for suspend_device_irqs() to drain them before
+ * blocking new transfers. resume_noirq reopens the bus before IRQ replay.
+ */
+static bool sunxi_twi_defer_suspend(const struct sunxi_twi *twi)
+{
+	return twi->no_suspend && of_machine_is_compatible("trimui,smart-pro");
+}
+
 static int sunxi_twi_suspend_noirq(struct device *dev)
 {
+	struct sunxi_twi *twi = dev_get_drvdata(dev);
+
+	if (sunxi_twi_defer_suspend(twi))
+		i2c_mark_adapter_suspended(&twi->adap);
+
 	return 0;
 }
 
@@ -3186,6 +3200,9 @@ static int sunxi_twi_suspend_late(struct device *dev)
 {
 	struct sunxi_twi *twi = dev_get_drvdata(dev);
 	unsigned long flags, timeout;
+
+	if (sunxi_twi_defer_suspend(twi))
+		return 0;
 
 	/* mark this adapter as suspended, then twi core layer will not invoke sunxi_twi_xfer() */
 	i2c_mark_adapter_suspended(&twi->adap);
