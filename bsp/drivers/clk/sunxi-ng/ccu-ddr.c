@@ -56,6 +56,9 @@ struct sunxi_ddrclk {
 	bool		powkiddy_ddr3;
 	bool		brick_lpddr3;
 	bool		tsp_lpddr4;
+	bool		tsps_dfs8;
+	void __iomem	*tsps_cmd;
+	void __iomem	*tsps_dfimisc;
 	bool		tsp_failed;
 	bool		dfs8;
 	struct clk_hw	hw;
@@ -111,6 +114,17 @@ static const struct a133_slot tsp_rates[] = {
 	{ TSP_RATE(5), 1 }, { TSP_RATE(4), 0 },
 };
 
+/* TSPS physical slots 0..3 use /4, /5, /6, /10. The other request
+ * IDs follow the Boot0 training order and share physical slot 3.
+ */
+#define TSPS_PLL_HZ 2400000000UL
+#define TSPS_RATE(div) (TSPS_PLL_HZ * 2 / (div))
+static const struct a133_slot tsps_rates[] = {
+	{ TSPS_RATE(18), 7 }, { TSPS_RATE(15), 4 }, { TSPS_RATE(12), 5 },
+	{ TSPS_RATE(10), 3 }, { TSPS_RATE(8), 6 }, { TSPS_RATE(6), 2 },
+	{ TSPS_RATE(5), 1 }, { TSPS_RATE(4), 0 },
+};
+
 static const struct a133_slot *dfs_slot(struct sunxi_ddrclk *ddrclk, unsigned long rate)
 {
 	const struct a133_slot *rates = v20_rates;
@@ -118,7 +132,10 @@ static const struct a133_slot *dfs_slot(struct sunxi_ddrclk *ddrclk, unsigned lo
 
 	BUILD_BUG_ON(ARRAY_SIZE(brick_rates) != ARRAY_SIZE(v20_rates));
 	BUILD_BUG_ON(ARRAY_SIZE(tsp_rates) != ARRAY_SIZE(v20_rates));
-	if (ddrclk->brick_lpddr3)
+	BUILD_BUG_ON(ARRAY_SIZE(tsps_rates) != ARRAY_SIZE(v20_rates));
+	if (ddrclk->tsps_dfs8)
+		rates = tsps_rates;
+	else if (ddrclk->brick_lpddr3)
 		rates = brick_rates;
 	else if (ddrclk->tsp_lpddr4)
 		rates = tsp_rates;
@@ -146,6 +163,37 @@ static inline int set_ddrfreq(struct sunxi_ddrclk *ddrclk, unsigned int freq_id)
 	result = invoke_scp_fn_smc(ARM_SVC_SUNXI_DDRFREQ, freq_id, 0, 0);
 
 	return result;
+}
+
+/* Stock SCP emits the full controller address 0x031301b0. The paired
+ * SCP writes the equivalent short address 0x101b0 after completion.
+ * Wait for the script, slot and actual divider together to distinguish
+ * completed changes from temporary intermediate states.
+ */
+static bool tsps_complete(struct sunxi_ddrclk *d, unsigned int slot, u32 divider)
+{
+	return readl(d->tsps_cmd) == 0x101b0 &&
+	       readl(d->tsps_cmd + 4) == (slot << 8) &&
+	       (readl(d->tsps_dfimisc) & GENMASK(9, 8)) == (slot << 8) &&
+	       (readl(d->ccmu_base + 0x800) & 0x0300001f) == divider;
+}
+
+static bool tsps_handshake(struct sunxi_ddrclk *d)
+{
+	bool ready;
+	int ret;
+
+	d->tsps_cmd = devm_ioremap(d->dev, 0x031218a0, 8);
+	d->tsps_dfimisc = devm_ioremap(d->dev, 0x031301b0, 4);
+	if (!d->tsps_cmd || !d->tsps_dfimisc ||
+	    (readl(d->ccmu_base + 0x800) & 0x0300001f) != 3)
+		return false;
+	/* Probe physical slot 2 (800 MHz), then return to 1200 MHz. */
+	set_ddrfreq(d, 2);
+	ret = read_poll_timeout(tsps_complete, ready, ready, 100, 50000, false, d, 2, 5);
+	set_ddrfreq(d, 0);
+	return !read_poll_timeout(tsps_complete, ready, ready, 100, 50000, false, d, 0, 3) &&
+	       !ret;
 }
 
 static unsigned long sunxi_ddr_clk_recalc_rate(struct clk_hw *hw,
@@ -176,7 +224,7 @@ static long sunxi_ddr_clk_round_rate(struct clk_hw *hw,
 	unsigned int dram_div = ddrclk->dram_div;
 	unsigned long rate = *prate << plat_data->factor;
 
-	if (ddrclk->dfs8)
+	if (ddrclk->dfs8 || ddrclk->tsps_dfs8)
 		return dfs_slot(ddrclk, target_rate)->hz;
 
 	if ((dram_div & 0x1f) == 0x3) {
@@ -218,10 +266,12 @@ static int sunxi_ddr_clk_set_rate(struct clk_hw *hw, unsigned long drate,
 	unsigned int freq_id;
 	int ret = 0;
 
-	if (ddrclk->dfs8) {
+	if (ddrclk->dfs8 || ddrclk->tsps_dfs8) {
 		const struct a133_slot *slot = dfs_slot(ddrclk, drate);
 
-		if (slot->hz != drate || prate != (ddrclk->brick_lpddr3 ? BRICK_PLL_HZ : 1584000000UL))
+		if (slot->hz != drate ||
+		    prate != (ddrclk->tsps_dfs8 ? TSPS_PLL_HZ :
+			      ddrclk->brick_lpddr3 ? BRICK_PLL_HZ : TSP_PLL_HZ))
 			return -EINVAL;
 		freq_id = 0x80 | slot->id;
 	} else if ((dram_div & 0x1f) == 0x3) {
@@ -253,6 +303,30 @@ static int sunxi_ddr_clk_set_rate(struct clk_hw *hw, unsigned long drate,
 	}
 	DBG("drate:%ldM\n", drate / 1000000);
 	mutex_lock(&ddrclk->ddrfreq_lock);
+	if (ddrclk->tsps_dfs8) {
+		/* All four additional rates share bank 3 with 480 MHz. */
+		static const u8 banks[] = { 0, 1, 2, 3, 3, 3, 3, 3 };
+		unsigned int slot = banks[freq_id & 7];
+		bool ready;
+
+		if (ddrclk->tsp_failed ||
+		    (readl(ddrclk->ccmu_base + 0x800) & GENMASK(25, 24))) {
+			ret = -EIO;
+			goto out;
+		}
+		set_ddrfreq(ddrclk, freq_id);
+		ret = read_poll_timeout(tsps_complete, ready, ready, 100, 50000, false,
+					ddrclk, slot, DIV_ROUND_CLOSEST(rate, drate) - 1);
+		if (ret) {
+			ddrclk->tsp_failed = true;
+			dev_err(ddrclk->dev, "TSPS DMC timeout request=%#x bank=%u reg=%#x cmd=%#x/%#x\n",
+				freq_id, slot, readl(ddrclk->ccmu_base + 0x800),
+				readl(ddrclk->tsps_cmd), readl(ddrclk->tsps_cmd + 4));
+		} else {
+			ddrclk->dram_clk = drate;
+		}
+		goto out;
+	}
 	if (ddrclk->tsp_lpddr4 &&
 	    (ddrclk->tsp_failed || prate != TSP_PLL_HZ ||
 	     (readl(ddrclk->ccmu_base + plat_data->dram_clk_reg_offset) & GENMASK(25, 24)))) {
@@ -361,7 +435,9 @@ static int ddr_clock_probe(struct platform_device *pdev)
 	struct sunxi_ddrclk *ddrclk;
 	struct clk_init_data init;
 	struct clk *clk, *parent_clk;
-	const char *parent_name;
+	const char *parent_name, *model;
+	u32 marker, type, last_div;
+	bool tsps;
 	int ret = 0;
 
 	if (!np) {
@@ -402,6 +478,14 @@ static int ddr_clock_probe(struct platform_device *pdev)
 			return -ENODEV;
 		}
 	}
+	tsps = IS_ENABLED(CONFIG_ARCH_SUN55IW3) &&
+	       !of_property_read_string(of_root, "model", &model) &&
+	       !strcmp(model, "TrimUI Smart Pro S") &&
+	       ddrclk->dram_clk == 1200 && ddrclk->dram_div == 0x09050403 &&
+	       !of_property_read_u32(dram_np, "dram_para01", &type) && type == 8 &&
+	       !of_property_read_u32(dram_np, "dram_para69", &marker) &&
+	       !of_property_read_u32(dram_np, "dram_para77", &last_div) &&
+	       marker == 0x44530204 && (last_div & 0x0300001f) == 17;
 	ddrclk->powkiddy_ddr3 = of_machine_is_compatible("powkiddy,v20") ||
 				     of_machine_is_compatible("powkiddy,v90s");
 	ddrclk->brick_lpddr3 = of_machine_is_compatible("trimui,brick");
@@ -441,6 +525,14 @@ static int ddr_clock_probe(struct platform_device *pdev)
 		goto out;
 	}
 
+	if (tsps) {
+		if (clk_get_rate(parent_clk) == TSPS_PLL_HZ && tsps_handshake(ddrclk)) {
+			ddrclk->tsps_dfs8 = true;
+			dev_info(dev, "TSPS 8-rate LPDDR4 handshake completed\n");
+		} else {
+			dev_warn(dev, "TSPS SCP not confirmed, keeping four rates\n");
+		}
+	}
 	if (ddrclk->tsp_lpddr4 && ddrclk->dram_div) {
 		if (clk_get_rate(parent_clk) != TSP_PLL_HZ ||
 		    (readl(ddrclk->ccmu_base + 0x800) & 0x0300001f) != 3) {

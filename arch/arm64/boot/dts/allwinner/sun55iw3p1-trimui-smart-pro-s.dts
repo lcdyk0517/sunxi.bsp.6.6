@@ -3,6 +3,7 @@
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/pwm/pwm.h>
 #include <dt-bindings/gpio/sun4i-gpio.h>
 #include <dt-bindings/clock/sun55iw3-ccu.h>
 #include <dt-bindings/clock/sun55iw3-rtc.h>
@@ -15,8 +16,27 @@
 	board = "A523", "A523-PRO2-AXP717C";
 	compatible = "allwinner,a523", "arm,sun55iw3p1";
 
+	fn-keys {
+		compatible = "gpio-keys-polled";
+		label = "TrimUI Smart Pro S FN";
+		poll-interval = <20>;
+
+		switch-fn {
+			label = "FN";
+			gpios = <&r_pio PL 11 GPIO_ACTIVE_HIGH>; /* left 0, right 1 */
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_TABLET_MODE>;
+			debounce-interval = <20>;
+		};
+	};
+
 	pad: joypad {
 		compatible = "darsos-joypad";
+		/* Stock reg_5v and led_5v gates, then the two controller enables. */
+		enable-gpios = <&pio PK 15 GPIO_ACTIVE_HIGH>,
+			       <&pio PK 18 GPIO_ACTIVE_HIGH>,
+			       <&pio PK 12 GPIO_ACTIVE_HIGH>,
+			       <&pio PK 16 GPIO_ACTIVE_HIGH>;
 	};
 
 	aliases {
@@ -32,6 +52,15 @@
 		sy0 = &sy0;
 		cpu-ext = &cpu4;
 		standby-param = &standby_param;
+	};
+
+	/* Active-low PB6 fan, independent of the CPU/GPU cooling maps. */
+	fan {
+		compatible = "pwm-fan";
+		pwms = <&pwm0 10 40000 PWM_POLARITY_INVERTED>;
+		#cooling-cells = <2>;
+		cooling-levels = <0 1 20 30 40 50 60 70 80 90 100 110 120 130 140 150
+				  160 170 180 190 200 205 210 215 220 225 230 235 240 245 250 255>;
 	};
 
 	backlight: backlight {
@@ -105,6 +134,29 @@
 		gpio = <&r_pio PL 8 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 	};
+};
+
+/*
+ * PH19 drives the chain. The joypad already owns the PK18 power gate.
+ * With output_mode RGB, the light attribute takes RGB for the logo (0)
+ * and GRB for the left (1-8) and right (9-16) stick rings.
+ */
+&ledc {
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&ledc_pins_a>;
+	pinctrl-1 = <&ledc_pins_b>;
+	darsos,blank-on-suspend;
+	led_count = <17>;
+	output_mode = "RGB";
+	reset_ns = <84>;
+	t1h_ns = <800>;
+	t1l_ns = <450>;
+	t0h_ns = <400>;
+	t0l_ns = <850>;
+	wait_time0_ns = <84>;
+	wait_time1_ns = /bits/ 64 <84>;
+	wait_data_time_ns = <600000>;
+	status = "okay";
 };
 
 &cpu0 {
@@ -288,13 +340,22 @@
 		pins = "PB13";
 		function = "gpio_in";
 	};
+	pwm0_10_pin_active: pwm0_10@0 {
+		pins = "PB6";
+		function = "pwm0_10";
+		drive-strength = <10>;
+	};
+	pwm0_10_pin_sleep: pwm0_10@1 {
+		pins = "PB6";
+		function = "gpio_in";
+	};
 	ledc_pins_a: ledc@0 {
-		pins = "PE5";
+		pins = "PH19";
 		function = "ledc";
 		drive-strength = <10>;
 	};
 	ledc_pins_b: ledc@1 {
-		pins = "PE5";
+		pins = "PH19";
 		function = "gpio_in";
 	};
 	irrx_pins_default: irrx@0 {
@@ -476,6 +537,12 @@
 	status = "okay";
 	pinctrl-0 = <&pwm0_0_pin_active>;
 	pinctrl-1 = <&pwm0_0_pin_sleep>;
+};
+
+&pwm0_10 {
+	status = "okay";
+	pinctrl-0 = <&pwm0_10_pin_active>;
+	pinctrl-1 = <&pwm0_10_pin_sleep>;
 };
 
 &twi6 {
@@ -1021,7 +1088,7 @@
 };
 
 &sdc1 {
-	/* RTL8723DS requests a rescan after enabling WLAN power. */
+	/* The SDIO driver requests a rescan after enabling WLAN power. */
 	allwinner,wait-for-rescan;
 	max-frequency = <0xc65d400>;
 	ctl-spec-caps = <1032>;
@@ -1135,6 +1202,10 @@
 
 &rfkill {
 	status = "okay";
+	/* sunxi-wlan obtains the named supplies on its parent device. */
+	axp2202-aldo3-supply = <&reg_aldo3>;
+	axp2202-bldo1-supply = <&reg_bldo1>;
+	axp2202-bldo2-supply = <&reg_bldo2>;
 	chip_en = <&r_pio PM 5 GPIO_ACTIVE_HIGH>;
 	power_en = <&r_pio PL 7 GPIO_ACTIVE_HIGH>;
 	wlan {
@@ -1208,15 +1279,5 @@
 		compatible = "trimui,tsps-pad";
 		joypad = <&pad>;
 		right-half;
-	};
-};
-
-&pio {
-	controller-enable {
-		gpio-hog;
-		gpios = <PK 12 GPIO_ACTIVE_HIGH>,
-			<PK 16 GPIO_ACTIVE_HIGH>;
-		output-high;
-		line-name = "controller-enable";
 	};
 };

@@ -160,6 +160,8 @@ struct sunxi_dmcfreq {
 	unsigned long ddrpll[3];
 #endif
 	struct freq_t freq[8];
+	unsigned int nr_rates;
+	unsigned long display_floor;
 };
 
 static int dbg_enable;
@@ -269,7 +271,7 @@ static void sunxi_adjust_monitor_threshold(struct sunxi_dmcfreq *dmcfreq)
 #endif
 
 	dfi_misc = (dfi_misc >> 8) & 0x3;
-	for (i = 0; i < 8; i++) {
+	for (i = 0; i < dmcfreq->nr_rates; i++) {
 		if (dmcfreq->freq[i].freq / 1000000 == freq / 1000000) {
 			writel(dmcfreq->freq[i].freq_upthreshold,
 				dmcfreq->common_base + PMU_FREQ0_HIGH_REG + (dfi_misc * 8));
@@ -518,7 +520,7 @@ static int sunxi_dmcfreq_get_cur_freq(struct device *dev, unsigned long *freq)
 	return 0;
 }
 #if IS_ENABLED(CONFIG_ARCH_SUN65IW1)
-static void sunxi_init_freqlist(struct sunxi_dmcfreq *dmcfreq)
+static int sunxi_init_freqlist(struct sunxi_dmcfreq *dmcfreq)
 {
 	struct device *dev = dmcfreq->dev;
 	unsigned int dram_div = dmcfreq->dram_div;
@@ -560,101 +562,110 @@ static void sunxi_init_freqlist(struct sunxi_dmcfreq *dmcfreq)
 	sunxi_info(NULL, "F0:%ld, F1:%ld, F2:%ld, F3:%ld, up:%d, down:%d\n",
 		dmcfreq->freq[0].freq, dmcfreq->freq[1].freq, dmcfreq->freq[2].freq,
 			dmcfreq->freq[3].freq, upthreshold, downthreshold);
+	dmcfreq->nr_rates = 4;
+	return 0;
 }
 #else
-static void sunxi_init_freqlist(struct sunxi_dmcfreq *dmcfreq)
+/* sun55iw3 sdram rounds up and saturates at the highest trained rate.
+ * Enumerate that clock, not the number of physical DFI banks. In particular,
+ * a four-bank firmware must never receive an extended slot number.
+ */
+static int sunxi_clock_rates(struct sunxi_dmcfreq *dmc)
 {
-	struct device *dev = dmcfreq->dev;
-	unsigned long freq = dmcfreq->rate;
-	unsigned int dram_div = dmcfreq->dram_div;
-	unsigned int upthreshold = dmcfreq->ondemand_data.upthreshold;
-	unsigned int downthreshold =
-			upthreshold - dmcfreq->ondemand_data.downdifferential;
-	unsigned int i;
+	unsigned long prev = 0;
+	long rate;
 
-	if ((dram_div & 0x1f) == 0x3) {
-		dmcfreq->freq[0].freq = (freq << 2) / (((dram_div >> 24) & 0x1f) + 1);
-		dmcfreq->freq[1].freq = (freq << 2) / (((dram_div >> 16) & 0x1f) + 1);
-		dmcfreq->freq[2].freq = (freq << 2) / (((dram_div >> 8) & 0x1f) + 1);
-		dmcfreq->freq[3].freq = (freq << 2) / ((dram_div & 0x1f) + 1);
-		dmcfreq->freq[0].freq_downthreshold = 0;
-		dmcfreq->freq[0].freq_upthreshold =
-				((dmcfreq->freq[0].freq / (100 * SECOND)) * (upthreshold - LOWFREQ_UP_COMP) * pooling_ms) >> 2;
-		if (dmcfreq->freq[0].freq / 1000000 <= LOWFREQ_THRESHOLD) {
-			dmcfreq->freq[1].freq_downthreshold = DISP_ON_DOWN_THRESHOLD >> 5;
-		} else {
-			dmcfreq->freq[1].freq_downthreshold =
-				((dmcfreq->freq[1].freq / (100 * SECOND)) * downthreshold * pooling_ms) >> 2;
-		}
-		dmcfreq->freq[1].freq_upthreshold =
-			((dmcfreq->freq[1].freq / (100 * SECOND)) * upthreshold * pooling_ms) >> 2;
-		dmcfreq->freq[2].freq_upthreshold =
-			((dmcfreq->freq[2].freq / (100 * SECOND)) * upthreshold * pooling_ms) >> 2;
-		dmcfreq->freq[2].freq_downthreshold =
-			((dmcfreq->freq[2].freq / (100 * SECOND)) * downthreshold * pooling_ms) >> 2;
-		dmcfreq->freq[3].freq_upthreshold = 0xffffffff;
-		dmcfreq->freq[3].freq_downthreshold =
-			((dmcfreq->freq[3].freq / (100 * SECOND)) * downthreshold * pooling_ms) >> 2;
-		for (i = 0; i < 4; i++)
-			dev_pm_opp_add(dev, dmcfreq->freq[i].freq, dmcfreq->normalvoltage);
-		sunxi_info(NULL, "F0:%ld, F1:%ld, F2:%ld, F3:%ld, up:%d, down:%d\n",
-			dmcfreq->freq[0].freq, dmcfreq->freq[1].freq, dmcfreq->freq[2].freq,
-				dmcfreq->freq[3].freq, upthreshold, downthreshold);
-	} else {
-		dmcfreq->freq[0].freq = (freq << 2) / (((dram_div >> 24) & 0x1f) + 1);
-		dmcfreq->freq[1].freq = (freq << 2) / (((dram_div >> 16) & 0x1f) + 1);
-		dmcfreq->freq[2].freq = (freq << 2) / (((dram_div >> 8) & 0x1f) + 1);
-		dmcfreq->freq[3].freq = (freq << 2) / ((dram_div & 0x1f) + 1);
-		dmcfreq->freq[4].freq = (freq << 2) / 7;
-		dmcfreq->freq[5].freq = (freq << 2) / 6;
-		dmcfreq->freq[6].freq = (freq << 2) / 5;
-		dmcfreq->freq[7].freq = (freq << 2) / 4;
-		dmcfreq->freq[0].freq_downthreshold = 0;
-		dmcfreq->freq[0].freq_upthreshold =
-				((dmcfreq->freq[0].freq / (100 * SECOND)) * (upthreshold - LOWFREQ_UP_COMP) * pooling_ms) >> 2;
-		if (dmcfreq->freq[0].freq / 1000000 <= LOWFREQ_THRESHOLD) {
-			dmcfreq->freq[1].freq_downthreshold = DISP_ON_DOWN_THRESHOLD >> 5;
-		} else {
-			dmcfreq->freq[1].freq_downthreshold =
-				((dmcfreq->freq[1].freq / (100 * SECOND)) * downthreshold * pooling_ms) >> 2;
-		}
-		dmcfreq->freq[1].freq_upthreshold =
-			((dmcfreq->freq[1].freq / (100 * SECOND)) * upthreshold * pooling_ms) >> 2;
-		for (i = 2; i < 7; i++) {
-			dmcfreq->freq[i].freq_upthreshold =
-				((dmcfreq->freq[i].freq / (100 * SECOND)) * upthreshold * pooling_ms) >> 2;
-			dmcfreq->freq[i].freq_downthreshold =
-				((dmcfreq->freq[i].freq / (100 * SECOND)) * downthreshold * pooling_ms) >> 2;
-		}
-		dmcfreq->freq[7].freq_upthreshold = 0xffffffff;
-		dmcfreq->freq[7].freq_downthreshold =
-			((dmcfreq->freq[7].freq / (100 * SECOND)) * downthreshold * pooling_ms) >> 2;
-		for (i = 0; i < 8; i++)
-			dev_pm_opp_add(dev, dmcfreq->freq[i].freq, dmcfreq->normalvoltage);
-		sunxi_info(NULL, "F0:%ld, F1:%ld, F2:%ld, F3:%ld, F4:%ld, F5:%ld, F6:%ld, F7:%ld, up:%d, down:%d\n",
-			dmcfreq->freq[0].freq, dmcfreq->freq[1].freq, dmcfreq->freq[2].freq,
-				dmcfreq->freq[3].freq, dmcfreq->freq[4].freq,
-					dmcfreq->freq[5].freq, dmcfreq->freq[6].freq, dmcfreq->freq[7].freq,
-					upthreshold, downthreshold);
+	for (;;) {
+		rate = clk_round_rate(dmc->dmc_clk, prev + 1);
+		if (rate < 0)
+			return rate;
+		if (rate == prev)
+			break;
+		if (rate < prev || dmc->nr_rates == ARRAY_SIZE(dmc->freq))
+			return -EINVAL;
+		dmc->freq[dmc->nr_rates++].freq = rate;
+		prev = rate;
 	}
+	if (dmc->nr_rates != 4 && dmc->nr_rates != 8)
+		return -EINVAL;
+	return 0;
+}
+
+static int sunxi_init_freqlist(struct sunxi_dmcfreq *dmc)
+{
+	unsigned int up = dmc->ondemand_data.upthreshold;
+	unsigned int down = up - dmc->ondemand_data.downdifferential;
+	unsigned int i, div;
+	int ret;
+
+	if (IS_ENABLED(CONFIG_ARCH_SUN55IW3)) {
+		ret = sunxi_clock_rates(dmc);
+		if (ret)
+			return ret;
+	} else {
+		dmc->nr_rates = (dmc->dram_div & 31) == 3 ? 4 : 8;
+		for (i = 0; i < dmc->nr_rates; ++i) {
+			div = i < 4 ? ((dmc->dram_div >> (24 - i * 8)) & 31) + 1 : 11 - i;
+			dmc->freq[i].freq = (dmc->rate << 2) / div;
+		}
+	}
+
+	/* Keep the first OPP above 300 MHz while downscaling with display
+	 * traffic. On the TSPS eight-rate table, use 320 MHz.
+	 */
+	if (IS_ENABLED(CONFIG_ARCH_SUN55IW3) && dmc->nr_rates > 4) {
+		for (i = 0; i < dmc->nr_rates; ++i) {
+			if (dmc->freq[i].freq > LOWFREQ_THRESHOLD * 1000000UL) {
+				dmc->display_floor = dmc->freq[i].freq;
+				break;
+			}
+		}
+	}
+
+	for (i = 0; i < dmc->nr_rates; ++i) {
+		struct freq_t *f = &dmc->freq[i];
+		unsigned long units = f->freq / (100 * SECOND);
+
+		f->freq_upthreshold = i + 1 == dmc->nr_rates ? U32_MAX :
+			(units * (i ? up : up - LOWFREQ_UP_COMP) * pooling_ms) >> 2;
+		if (!i)
+			f->freq_downthreshold = 0;
+		else if (dmc->display_floor ? f->freq == dmc->display_floor :
+			 i == 1 && dmc->freq[0].freq / 1000000 <= LOWFREQ_THRESHOLD)
+			f->freq_downthreshold = DISP_ON_DOWN_THRESHOLD >> 5;
+		else
+			f->freq_downthreshold = (units * down * pooling_ms) >> 2;
+		ret = dev_pm_opp_add(dmc->dev, f->freq, dmc->normalvoltage);
+		if (ret) {
+			dev_pm_opp_remove_all_dynamic(dmc->dev);
+			return ret;
+		}
+	}
+	dev_info(dmc->dev, "%u DRAM rates, %lu to %lu Hz\n", dmc->nr_rates,
+		 dmc->freq[0].freq, dmc->freq[dmc->nr_rates - 1].freq);
+	return 0;
 }
 #endif
 
-static void sunxi_adjust_freq(struct sunxi_dmcfreq *dmcfreq)
+static int sunxi_adjust_freq(struct sunxi_dmcfreq *dmcfreq)
 {
 	struct device *dev = dmcfreq->dev;
 	unsigned int ddr_type = dmcfreq->dram_type & DDR_TYPE_LPDDR4;
 	unsigned int i;
+	int ret;
 
 	dev_pm_opp_of_remove_table(dev);
-	sunxi_init_freqlist(dmcfreq);
+	ret = sunxi_init_freqlist(dmcfreq);
+	if (ret)
+		return ret;
 
 	if (ddr_type) {
-		for (i = 0; i < 8; i++) {
+		for (i = 0; i < dmcfreq->nr_rates; i++) {
 			dmcfreq->freq[i].freq_upthreshold >>= 1;
 			dmcfreq->freq[i].freq_downthreshold >>= 1;
 		}
 	}
+	return 0;
 }
 
 static struct devfreq_dev_profile sunxi_dmcfreq_profile = {
@@ -669,6 +680,11 @@ static void sunxi_actmon_pause(struct sunxi_dmcfreq *dmcfreq)
 	disable_irq(dmcfreq->irq);
 	sunxi_stop_nsi_de_counter(dmcfreq);
 	sunxi_ddrpmu_stop_hardware_counter(dmcfreq);
+	/* Drop the partial down-sampling window when actmon relinquishes
+	 * control. Other governors cannot refresh these counters. */
+	dmcfreq->down_num = 0;
+	dmcfreq->rw_data = 0;
+	dmcfreq->de_rw_data = 0;
 }
 
 static int sunxi_actmon_resume(struct sunxi_dmcfreq *dmcfreq)
@@ -779,6 +795,8 @@ static int sunxi_governor_get_target(struct devfreq *devfreq,
 	b *= 100;
 	b = div_u64(b, (dfso_upthreshold - dfso_downdifferential / 2));
 	*freq = (unsigned long) b;
+	if (dmcfreq->de_rw_data >= 100 && *freq < dmcfreq->display_floor)
+		*freq = dmcfreq->display_floor;
 	DBG("governor down freq:%lld\n", b);
 
 	return 0;
@@ -1073,7 +1091,9 @@ static int sunxi_dmcfreq_probe(struct platform_device *pdev)
 #else
 	dmcfreq->dram_type = readl(dmcfreq->common_base + MASTER_REG0);
 #endif
-	sunxi_adjust_freq(dmcfreq);
+	rc = sunxi_adjust_freq(dmcfreq);
+	if (rc)
+		return dev_err_probe(dev, rc, "invalid DMC rate table\n");
 	sunxi_adjust_monitor_threshold(dmcfreq);
 	sunxi_start_nsi_de_counter(dmcfreq);
 	platform_set_drvdata(pdev, dmcfreq);
@@ -1100,7 +1120,7 @@ static int sunxi_dmcfreq_probe(struct platform_device *pdev)
 remove_governor:
 	devfreq_remove_governor(&sunxi_devfreq_governor);
 remove_table:
-	dev_pm_opp_of_remove_table(dev);
+	dev_pm_opp_remove_all_dynamic(dev);
 
 	return rc;
 }
@@ -1113,7 +1133,7 @@ static int sunxi_dmcfreq_remove(struct platform_device *pdev)
 	if (!dmcfreq || !dmcfreq->devfreq)
 		return 0;
 
-	dev_pm_opp_of_remove_table(dev);
+	dev_pm_opp_remove_all_dynamic(dev);
 	devfreq_remove_governor(&sunxi_devfreq_governor);
 	return 0;
 }
@@ -1127,7 +1147,8 @@ static __maybe_unused int sunxi_dmcfreq_suspend(struct device *dev)
 	if (!dmcfreq || !dmcfreq->devfreq)
 		return 0;
 
-	opp = devfreq_recommended_opp(dev, &(dmcfreq->freq[3].freq), 0);
+	/* Return all shared banks to the factory layout before standby. */
+	opp = dev_pm_opp_find_freq_floor(dev, &(unsigned long){ ULONG_MAX });
 	if (IS_ERR(opp)) {
 		sunxi_err(dev, "failed to get suspend freq\n");
 		return PTR_ERR(opp);
@@ -1157,6 +1178,7 @@ static __maybe_unused int sunxi_dmcfreq_resume(struct device *dev)
 	if (!dmcfreq || !dmcfreq->devfreq)
 		return 0;
 
+	dmcfreq->rate = clk_get_rate(dmcfreq->dmc_clk);
 	sunxi_adjust_monitor_threshold(dmcfreq);
 	sunxi_ddrpmu_init(dmcfreq);
 	ret = devfreq_resume_device(dmcfreq->devfreq);

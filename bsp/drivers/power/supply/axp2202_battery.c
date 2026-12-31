@@ -310,6 +310,14 @@ static int axp2202_get_temp(struct power_supply *ps,
 	uint16_t temp;
 	int ret = 0, i = 0, tmp, old_temp;
 
+	/* Boards without a thermistor already use the fixed fallback.
+	 * Leave the shared ADC on the PMIC die channel in that case.
+	 */
+	if (!axp_config->pmu_bat_temp_enable) {
+		val->intval = axp_vts_to_temp(0, axp_config);
+		return 0;
+	}
+
 	ret = regmap_update_bits(regmap, AXP2202_ADC_DATA_SEL, 0x03, AXP2202_ADC_TS_SEL); /* ADC channel select */
 	if (ret < 0)
 		return ret;

@@ -638,6 +638,8 @@ struct pad_port {
 	bool tsps, right;
 	u8 frame[20];
 	u16 center[2];
+	u16 center_sum[2];
+	u8 center_samples[2];
 	unsigned int used;
 };
 
@@ -652,24 +654,57 @@ static const s8 key_bits[2][2][ARRAY_SIZE(buttons)] = {
 	},
 };
 
-/* Both Smart Pro sticks count down towards the right and downwards.
- * Their 12-bit ADCs travel just over 1024 counts either side of neutral.
- * Accept a small initial centre offset, but not a stick held at an edge.
- */
-static int tsp_stick_axis(struct pad_port *port, int axis, int raw)
+static int scale_stick_axis(int delta, int deadzone, int travel)
 {
-	const int deadzone = 96, travel = 1024;
-	int delta, value;
+	int value;
 
-	if (!port->center[axis])
-		port->center[axis] = abs(raw - 2048) <= 192 ? raw : 2048;
-	delta = port->center[axis] - raw;
 	if (abs(delta) <= deadzone)
 		return 0;
 
 	value = (min(abs(delta), travel) - deadzone) * 32767 /
 		(travel - deadzone);
 	return delta < 0 ? -value : value;
+}
+
+/* Smart Pro counts down towards the right and downwards. */
+static int tsp_stick_axis(struct pad_port *port, int axis, int raw)
+{
+	if (!port->center[axis])
+		port->center[axis] = abs(raw - 2048) <= 192 ? raw : 2048;
+	return scale_stick_axis(port->center[axis] - raw, 96, 1024);
+}
+
+/* Smart Pro S counts up towards the right and upwards. Neutral can be
+ * nearly 400 ADC counts off midscale. Wait for a stable cluster on each
+ * axis so moving through centre at power-on does not set a new origin.
+ */
+static int tsps_stick_axis(struct pad_port *port, int axis, int raw)
+{
+	int center = port->center[axis];
+
+	if (!center) {
+		int n = port->center_samples[axis];
+		int sum = port->center_sum[axis];
+
+		if (abs(raw - 2048) > 512) {
+			port->center_samples[axis] = 0;
+			port->center_sum[axis] = 0;
+			center = 2048;
+		} else {
+			if (n && abs(raw - sum / n) > 48) {
+				n = 0;
+				sum = 0;
+			}
+			port->center_sum[axis] = sum + raw;
+			port->center_samples[axis] = n + 1;
+			if (n + 1 == 8)
+				port->center[axis] = DIV_ROUND_CLOSEST(sum + raw, 8);
+			return 0;
+		}
+	}
+
+	/* The shorter half-strokes reach about 1670 counts from neutral. */
+	return scale_stick_axis(axis ? center - raw : raw - center, 144, 1664);
 }
 
 static void report_frame(struct pad_port *port)
@@ -692,7 +727,7 @@ static void report_frame(struct pad_port *port)
 				   256 * p[off] + p[off + 1];
 		if (raw <= 4095)
 			input_report_abs(input, axes[2 * port->right + i],
-					 port->tsps ? (raw - 2048) * 16 :
+					 port->tsps ? tsps_stick_axis(port, i, raw) :
 					 tsp_stick_axis(port, i, raw));
 	}
 	input_sync(input);
@@ -703,6 +738,8 @@ static int pad_receive(struct serdev_device *serdev, const u8 *data, size_t coun
 {
 	struct pad_port *port = serdev_device_get_drvdata(serdev);
 	unsigned int len = port->tsps ? 20 : 8;
+	/* Smart Pro S sends one more byte after the end marker. */
+	unsigned int end = port->tsps ? 18 : 7;
 	size_t i;
 	u8 *next;
 
@@ -712,7 +749,7 @@ static int pad_receive(struct serdev_device *serdev, const u8 *data, size_t coun
 		port->frame[port->used++] = data[i];
 		if (port->used < len)
 			continue;
-		if (data[i] == 0xfe) {
+		if (port->frame[end] == 0xfe) {
 			report_frame(port);
 			port->used = 0;
 			continue;
