@@ -31,6 +31,10 @@
 	};
 };
 
+&ddr_clk {
+	allwinner,scp-dfs-profile = "sun50iw10-ddr3-v1";
+};
+
 /* U-Boot holds the DMA controller in reset on handoff. The v103
  * variant releases RST_BUS_DMA without pulsing the shared reset.
  */
@@ -153,6 +157,7 @@
 };
 
 &disp {
+	allwinner,kms-lcd = <&lcd0>;
 	/* disp2's legacy pwm_request() is adapted to pwm_get() in 6.6;
 	 * link PWM0 here (channel 0, 50 kHz, normal polarity).
 	 */
@@ -287,6 +292,7 @@
 
 		usb-power-supply {
 			compatible = "x-powers,axp2202-usb-power-supply";
+			x-powers,debounce-vbus;
 			status = "okay";
 			pmu_usbpc_vol = <4600>;
 			pmu_usbpc_cur = <500>;
@@ -629,6 +635,7 @@
 
 /* V0.19: A133 internal audio codec (AAUDIO + MACH), speaker PA on PH6 */
 &codec {
+	allwinner,threaded-jack-irq;
 	status = "okay";
 	/* External PMIC supplies: AVCC=ALDO4 1.8V, CPVDD/DVCC=CLDO1 1.8V (from 4.9 DTS) */
 	avcc-external;
@@ -668,5 +675,6 @@
 };
 
 &codec_mach {
+	allwinner,early-codec-jack;
 	status = "okay";
 };

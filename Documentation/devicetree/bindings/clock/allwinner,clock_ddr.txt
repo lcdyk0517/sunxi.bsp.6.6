@@ -1,0 +1,28 @@
+Allwinner BSP SDRAM clock
+
+The "allwinner,clock_ddr" provider uses pll_ddr as its parent and has
+#clock-cells = <0>. Boot firmware supplies the training data in /dram.
+
+Optional property
+
+  allwinner,scp-dfs-profile
+
+  One string identifying the SDRAM controller and SCP frequency switching
+  protocol. Put this on the clock provider referenced by the DMC's "dram"
+  clock. Consumers enumerate the rates accepted by the clock provider.
+
+  sun50iw10-ddr3-v1    DDR3 with PLL_DDR and PERI1 clock sources
+  sun50iw10-lpddr3-v1  LPDDR3 with a shared timing slot
+  sun50iw10-lpddr4-v1  LPDDR4 with rank and geometry validation
+  sun55iw3-lpddr4-v1   LPDDR4 with the SCP completion handshake
+
+  A profile alone does not enable extra frequencies. The provider also
+  checks the firmware data, clock state and any required boot parameters.
+  Omit this property on systems using the legacy BSP divider table. An
+  unknown or incompatible profile keeps the clock at its boot rate.
+
+Example
+
+  &ddr_clk {
+          allwinner,scp-dfs-profile = "sun55iw3-lpddr4-v1";
+  };

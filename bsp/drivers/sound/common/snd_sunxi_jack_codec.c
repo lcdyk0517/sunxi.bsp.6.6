@@ -458,10 +458,9 @@ int snd_sunxi_jack_codec_init(void *jack_data)
 		return -ENODEV;
 	}
 
-	/* The Powkiddy half-insert handler can synchronously cancel PA work. */
-	if (IS_ENABLED(CONFIG_SND_SOC_SUNXI_SUN50IW10_CODEC) &&
-	    (of_machine_is_compatible("powkiddy,v20") ||
-	     of_machine_is_compatible("powkiddy,v90s")))
+	/* Half-insert detection can synchronously cancel amplifier work. */
+	if (of_property_read_bool(jack_codec->pdev->dev.of_node,
+				  "allwinner,threaded-jack-irq"))
 		ret = request_threaded_irq(sunxi_jack.jack_irq, NULL, jack_interrupt,
 					   IRQF_ONESHOT, "jack irq", NULL);
 	else

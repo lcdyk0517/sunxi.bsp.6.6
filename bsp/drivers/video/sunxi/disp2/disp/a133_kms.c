@@ -3,7 +3,6 @@
 #include <linux/dma-fence.h>
 #include <linux/iommu.h>
 #include <linux/memblock.h>
-#include <linux/of.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_drv.h>
@@ -57,77 +56,37 @@ static struct a133_kms *active;
 
 /*
  * Mirror disp_lcd.c's porch convention. disp2 still owns the real timing.
- * On the Smart Pro transpose both axes for the logical KMS mode, preserving
- * the exact pixel clock, pixels per frame and vblank rate.
+ * Transpose both axes for rotated scanout, preserving the exact pixel
+ * clock, pixels per frame and vblank rate.
  */
-static int a133_mode_init(struct a133_kms *v, struct device *dev)
+static void a133_mode_init(struct a133_kms *v, const struct a133_panel *panel)
 {
 	struct drm_display_mode *m = &v->mode;
-	struct device_node *lcd;
-	u32 map[4], x, y, ht, vt, hbp, vbp, hspw, vspw, mhz, degree;
-	int ret;
+	struct a133_panel p = *panel;
 
-	if (of_machine_is_compatible("powkiddy,v20") ||
-	    of_machine_is_compatible("powkiddy,v90s")) {
-		v->panel_width = 640;
-		v->panel_height = 480;
-		m->width_mm = 70;
-		m->height_mm = 53;
-	} else if (of_machine_is_compatible("trimui,brick")) {
-		v->panel_width = 1024;
-		v->panel_height = 768;
-	} else if (of_machine_is_compatible("trimui,smart-pro")) {
-		if (!IS_ENABLED(CONFIG_AW_DISP2_TSP_KMS_ROTATE))
-			return -EOPNOTSUPP;
-		if (of_property_read_u32(dev->of_node, "fb0_rot_degree", &degree) || degree != 3)
-			return -EINVAL;
-		v->panel_width = 720;
-		v->panel_height = 1280;
-		v->rotate = true;
-	} else {
-		return -ENODEV;
-	}
-
-	if (of_property_read_u32_array(dev->of_node, "fb0_map", map, ARRAY_SIZE(map)) ||
-	    map[0] || map[1] != 1 || map[2] || map[3] != 16)
-		return -EINVAL;
-	lcd = of_find_compatible_node(NULL, NULL, "allwinner,sunxi-lcd0");
-	if (!lcd)
-		return -ENODEV;
-	ret = !of_device_is_available(lcd) ||
-	      of_property_read_u32(lcd, "lcd_x", &x) ||
-	      of_property_read_u32(lcd, "lcd_y", &y) ||
-	      of_property_read_u32(lcd, "lcd_ht", &ht) ||
-	      of_property_read_u32(lcd, "lcd_vt", &vt) ||
-	      of_property_read_u32(lcd, "lcd_hbp", &hbp) ||
-	      of_property_read_u32(lcd, "lcd_vbp", &vbp) ||
-	      of_property_read_u32(lcd, "lcd_hspw", &hspw) ||
-	      of_property_read_u32(lcd, "lcd_vspw", &vspw) ||
-	      of_property_read_u32(lcd, "lcd_dclk_freq", &mhz);
-	of_node_put(lcd);
-	if (ret || x != v->panel_width || y != v->panel_height ||
-	    !mhz || mhz > 300 || ht > U16_MAX || vt > U16_MAX ||
-	    ht <= x || vt <= y || hbp >= ht - x || vbp >= vt - y ||
-	    !hspw || !vspw || hspw > hbp || vspw > vbp)
-		return -EINVAL;
-	if (v->rotate) {
-		swap(x, y);
-		swap(ht, vt);
-		swap(hbp, vbp);
-		swap(hspw, vspw);
+	v->panel_width = p.x;
+	v->panel_height = p.y;
+	v->rotate = p.rotate;
+	if (p.rotate) {
+		swap(p.x, p.y);
+		swap(p.ht, p.vt);
+		swap(p.hbp, p.vbp);
+		swap(p.hspw, p.vspw);
+		swap(p.width_mm, p.height_mm);
 	}
 	m->type = DRM_MODE_TYPE_DRIVER;
-	m->clock = mhz * 1000;
-	m->hdisplay = x;
-	m->hsync_start = ht - hbp;
-	m->hsync_end = m->hsync_start + hspw;
-	m->htotal = ht;
-	m->vdisplay = y;
-	m->vsync_start = vt - vbp;
-	m->vsync_end = m->vsync_start + vspw;
-	m->vtotal = vt;
+	m->clock = p.mhz * 1000;
+	m->width_mm = p.width_mm;
+	m->height_mm = p.height_mm;
+	m->hdisplay = p.x;
+	m->hsync_start = p.ht - p.hbp;
+	m->hsync_end = m->hsync_start + p.hspw;
+	m->htotal = p.ht;
+	m->vdisplay = p.y;
+	m->vsync_start = p.vt - p.vbp;
+	m->vsync_end = m->vsync_start + p.vspw;
+	m->vtotal = p.vt;
 	drm_mode_set_name(m);
-	return 0;
 }
 
 static u32 fb_addr(struct drm_framebuffer *fb)
@@ -248,7 +207,7 @@ static int a133_present(struct a133_kms *v, struct drm_framebuffer *fb,
 		 */
 		u32 dst = v->rot.dma[v->target == v->rot.dma[0]];
 
-		ret = tsp_rot_blit(addr, dst);
+		ret = tsp_rot_blit(&v->rot, addr, dst);
 		if (ret)
 			return ret;
 		addr = dst;
@@ -473,7 +432,7 @@ static const struct drm_driver a133_driver = {
 	.major = 1,
 };
 
-int a133_kms_init(struct device *dev)
+int a133_kms_init(struct device *dev, const struct a133_panel *panel)
 {
 	static const u32 formats[] = { DRM_FORMAT_XRGB8888 };
 	struct drm_device *drm;
@@ -484,9 +443,7 @@ int a133_kms_init(struct device *dev)
 	v = devm_drm_dev_alloc(dev, &a133_driver, struct a133_kms, drm);
 	if (IS_ERR(v))
 		return PTR_ERR(v);
-	ret = a133_mode_init(v, dev);
-	if (ret)
-		return ret;
+	a133_mode_init(v, panel);
 
 #ifdef CONFIG_IOMMU_DMA
 	/* PRIME exports these pages to GE8300, which uses direct 32-bit DMA.
@@ -527,7 +484,7 @@ int a133_kms_init(struct device *dev)
 	drm_mode_config_reset(drm);
 #ifdef CONFIG_AW_DISP2_TSP_KMS_ROTATE
 	if (v->rotate) {
-		ret = tsp_rot_init(dev, &v->rot);
+		ret = tsp_rot_init(dev, &v->rot, v->mode.hdisplay, v->mode.vdisplay);
 		if (ret)
 			return ret;
 	}

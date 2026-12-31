@@ -36,6 +36,10 @@
 	};
 };
 
+&ddr_clk {
+	allwinner,scp-dfs-profile = "sun50iw10-lpddr3-v1";
+};
+
 /* A wake press must not trigger another suspend through logind. */
 &twi6 {
 	pmu@34 {
@@ -106,8 +110,6 @@
 	lcd_driver_name = "JD9168";
 	lcd_x = <1024>;
 	lcd_y = <768>;
-	lcd_width = <135>;
-	lcd_height = <216>;
 	lcd_dclk_freq = <53>;
 	lcd_hbp = <20>;
 	lcd_ht = <1100>;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* TrimUI Smart Pro: G2D converts landscape KMS frames into portrait DE pages. */
+/* G2D converts logical KMS frames into native panel scanout pages. */
 #include <linux/device.h>
 #include <linux/fs.h>
 #include <linux/dma-mapping.h>
@@ -8,10 +8,6 @@
 #include <uapi/linux/sunxi-g2d.h>
 
 #include "tsp_rot.h"
-
-#define TSP_WIDTH 1280
-#define TSP_HEIGHT 720
-#define TSP_BYTES (TSP_WIDTH * TSP_HEIGHT * 4)
 
 /* The legacy BSP exports these to in-kernel clients without a shared header. */
 extern int g2d_open(struct inode *inode, struct file *file);
@@ -26,9 +22,15 @@ int tsp_rot_link(struct device *dev)
 	struct device_node *node;
 	int ret = 0;
 
-	node = of_find_compatible_node(NULL, NULL, "allwinner,sunxi-g2d");
-	if (!node)
+	if (of_property_present(dev->of_node, "allwinner,kms-lcd"))
+		node = of_parse_phandle(dev->of_node, "allwinner,kms-rotator", 0);
+	else
+		node = of_find_compatible_node(NULL, NULL, "allwinner,sunxi-g2d");
+	if (!of_device_is_available(node) ||
+	    !of_device_is_compatible(node, "allwinner,sunxi-g2d")) {
+		of_node_put(node);
 		return -ENODEV;
+	}
 	pdev = of_find_device_by_node(node);
 	of_node_put(node);
 	if (!pdev)
@@ -61,24 +63,29 @@ void tsp_rot_fini(struct device *dev, struct tsp_rot *rot)
 	}
 	for (i = 0; i < ARRAY_SIZE(rot->cpu); i++) {
 		if (rot->cpu[i]) {
-			dma_free_coherent(dev, TSP_BYTES, rot->cpu[i], rot->dma[i]);
+			dma_free_coherent(dev, rot->bytes, rot->cpu[i], rot->dma[i]);
 			rot->cpu[i] = NULL;
 		}
 	}
 }
 
-int tsp_rot_init(struct device *dev, struct tsp_rot *rot)
+int tsp_rot_init(struct device *dev, struct tsp_rot *rot, u16 width, u16 height)
 {
 	unsigned int i;
 	int ret;
 
+	rot->width = width;
+	rot->height = height;
+	rot->bytes = (size_t)width * height * 4;
+	if (!rot->bytes || rot->bytes > U32_MAX)
+		return -EINVAL;
 	for (i = 0; i < ARRAY_SIZE(rot->cpu); i++) {
-		rot->cpu[i] = dma_alloc_coherent(dev, TSP_BYTES, &rot->dma[i], GFP_KERNEL);
+		rot->cpu[i] = dma_alloc_coherent(dev, rot->bytes, &rot->dma[i], GFP_KERNEL);
 		if (!rot->cpu[i]) {
 			ret = -ENOMEM;
 			goto err;
 		}
-		if (!rot->dma[i] || rot->dma[i] > U32_MAX - TSP_BYTES + 1) {
+		if (!rot->dma[i] || rot->dma[i] > U32_MAX - rot->bytes + 1) {
 			ret = -ERANGE;
 			goto err;
 		}
@@ -105,12 +112,12 @@ static g2d_image_enh tsp_image(u32 addr, u32 width, u32 height)
 	};
 }
 
-int tsp_rot_blit(u32 src, u32 dst)
+int tsp_rot_blit(const struct tsp_rot *rot, u32 src, u32 dst)
 {
 	g2d_blt_h info = {
 		.flag_h = G2D_ROT_270,
-		.src_image_h = tsp_image(src, TSP_WIDTH, TSP_HEIGHT),
-		.dst_image_h = tsp_image(dst, TSP_HEIGHT, TSP_WIDTH),
+		.src_image_h = tsp_image(src, rot->width, rot->height),
+		.dst_image_h = tsp_image(dst, rot->height, rot->width),
 	};
 	int ret;
 

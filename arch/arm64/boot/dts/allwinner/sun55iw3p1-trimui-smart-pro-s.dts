@@ -159,6 +159,10 @@
 	status = "okay";
 };
 
+&ddr_clk {
+	allwinner,scp-dfs-profile = "sun55iw3-lpddr4-v1";
+};
+
 &cpu0 {
 	cpu-supply = <&reg_dcdc1>;
 };
@@ -343,11 +347,14 @@
 	pwm0_10_pin_active: pwm0_10@0 {
 		pins = "PB6";
 		function = "pwm0_10";
+		bias-disable;
 		drive-strength = <10>;
 	};
 	pwm0_10_pin_sleep: pwm0_10@1 {
 		pins = "PB6";
 		function = "gpio_in";
+		/* The fan input is active low while the PWM clock is gated. */
+		bias-pull-up;
 	};
 	ledc_pins_a: ledc@0 {
 		pins = "PH19";
@@ -796,6 +803,7 @@
 		powerkey0: powerkey@0 {
 			status = "okay";
 			compatible = "x-powers,axp2101-pek";
+			darsos,consume-wakeup-key;
 			pmu_powkey_off_time = <0x2710>;
 			pmu_powkey_off_func = <0>;
 			pmu_powkey_off_en = <1>;

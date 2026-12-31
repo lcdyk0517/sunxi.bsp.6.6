@@ -9,12 +9,14 @@ struct device;
 struct tsp_rot {
 	void *cpu[2];
 	dma_addr_t dma[2];
+	size_t bytes;
+	u16 width, height;
 	bool opened;
 };
 
 int tsp_rot_link(struct device *dev);
-int tsp_rot_init(struct device *dev, struct tsp_rot *rot);
+int tsp_rot_init(struct device *dev, struct tsp_rot *rot, u16 width, u16 height);
 void tsp_rot_fini(struct device *dev, struct tsp_rot *rot);
-int tsp_rot_blit(u32 src, u32 dst);
+int tsp_rot_blit(const struct tsp_rot *rot, u32 src, u32 dst);
 
 #endif

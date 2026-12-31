@@ -38,8 +38,10 @@ config AW_DISP2_A133_KMS
 	select DRM_GEM_DMA_HELPER
 	help
 	  Expose one atomic XRGB8888 scanout on the existing disp2 output.
-	  With fbdev enabled the dual-output experiment is V20 only. Stop
-	  other users of /dev/disp before using the KMS device.
+	  Select the panel with allwinner,kms-lcd on the disp2 node. With
+	  fbdev enabled, coexistence also requires allwinner,kms-with-fbdev
+	  and two 640x480 pages. Stop other users of /dev/disp before using
+	  the KMS device.
 
 config AW_DISP2_A133_KMS_ONLY
 	bool "Dedicated A133 KMS output without fb0" if FB
@@ -47,14 +49,14 @@ config AW_DISP2_A133_KMS_ONLY
 	depends on AW_DISP2_A133_KMS=y
 	help
 	  Omit disp2's framebuffer allocation and registration. The KMS
-	  driver owns scanout and blanks all layers on disable. Supports
-	  Powkiddy V20 and V90S, TrimUI Brick and (with G2D) Smart Pro.
+	  driver owns scanout and blanks all layers on disable. The panel
+	  timing and logical framebuffer dimensions come from the DT.
 
 config AW_DISP2_TSP_KMS_ROTATE
-	bool "TrimUI Smart Pro G2D rotation for KMS"
+	bool "G2D rotation for the A133 disp2 KMS output"
 	depends on AW_DISP2_A133_KMS_ONLY && AW_G2D=y && G2D_LEGACY
 	default y
 	help
-	  Keep 1280x720 logical scanout on the Smart Pro's portrait panel.
-	  Use the G2D rotator and two private 720x1280 scanout pages. This
-	  allocates no extra pages on other boards.
+	  Use the G2D rotator referenced by allwinner,kms-rotator for
+	  270-degree scanout. Allocate two native-size pages only when
+	  framebuffer rotation is requested by the DT.

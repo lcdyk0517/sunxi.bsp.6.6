@@ -11,6 +11,10 @@
 	};
 };
 
+&disp {
+	allwinner,kms-with-fbdev;
+};
+
 &soc {
 	gpadc0: gpadc@5070000 {
 		compatible = "allwinner,sunxi-gpadc-v101";

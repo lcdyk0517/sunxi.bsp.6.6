@@ -2785,10 +2785,10 @@ static inline void disp_init_drv_boot_info(const struct disp_bsp_init_para *para
 }
 
 #ifdef CONFIG_AW_DISP2_A133_KMS_ONLY
-static void a133_boot_logo(struct device *dev);
+static void a133_boot_logo(struct device *dev, const struct a133_panel *panel);
 #endif
 
-static s32 disp_init(struct platform_device *pdev)
+static s32 disp_init(struct platform_device *pdev, const struct a133_panel *panel)
 {
 	int disp, num_screens;
 
@@ -2848,7 +2848,8 @@ static s32 disp_init(struct platform_device *pdev)
 	lcd_init();
 	bsp_disp_open();
 #ifdef CONFIG_AW_DISP2_A133_KMS_ONLY
-	a133_boot_logo(&pdev->dev);
+	if (panel)
+		a133_boot_logo(&pdev->dev, panel);
 #else
 	fb_init(pdev);
 #endif
@@ -3486,7 +3487,7 @@ static struct {
 	bool sampled;
 } boot_logo;
 
-static void a133_boot_logo(struct device *dev)
+static void a133_boot_logo(struct device *dev, const struct a133_panel *panel)
 {
 #if defined(CONFIG_ARCH_KEEP_MEMBLOCK) && defined(CONFIG_OF_EARLY_FLATTREE)
 	const char *arg = disp_boot_para_parse_str("boot_fb0");
@@ -3505,21 +3506,10 @@ static void a133_boot_logo(struct device *dev)
 	    sscanf(arg, "%llx,%x,%x,%x,%x", &base, &width, &height, &bpp, &stride) != 5)
 		return;
 
-	if (of_machine_is_compatible("powkiddy,v20") ||
-	    of_machine_is_compatible("powkiddy,v90s")) {
-		if (width != 640 || height != 480)
-			return;
-	} else if (of_machine_is_compatible("trimui,brick")) {
-		if (width != 1024 || height != 768)
-			return;
-	} else if (of_machine_is_compatible("trimui,smart-pro")) {
-		/* U-Boot has already drawn in physical panel orientation. */
-		if (width != 720 || height != 1280)
-			return;
-	} else {
+	/* U-Boot has already drawn in native, unrotated panel coordinates. */
+	if (width != panel->x || height != panel->y)
 		return;
-	}
-	len = width * height * 4;
+	len = (size_t)width * height * 4;
 	if (bpp != 32 || stride != width * 4 || !base || !PAGE_ALIGNED(base) ||
 	    !PAGE_ALIGNED(len) || base > U32_MAX - len + 1)
 		return;
@@ -3613,19 +3603,100 @@ int a133_disp_set(u32 addr, u16 width, u16 height)
 }
 #endif
 
+#ifdef CONFIG_AW_DISP2_A133_KMS
+/* Parse once, before disp2 touches the boot GUI or registers callbacks. */
+static int a133_kms_prepare(struct device *dev, struct a133_panel *p)
+{
+	struct device_node *np = dev->of_node, *lcd;
+	u32 map[4], width, height, num, format, used = 0, degree = 0;
+	u32 lcd_used, interface;
+	bool legacy = !of_property_present(np, "allwinner,kms-lcd");
+	bool invalid;
+
+	/* The forced layer and its vblank readback both use disp0 VI1 layer 0. */
+	if (of_property_read_u32(np, "fb_num", &num) || num != 1 ||
+	    of_property_read_u32(np, "fb_format", &format) || format != DISP_FORMAT_XRGB_8888 ||
+	    of_property_count_u32_elems(np, "fb0_map") != ARRAY_SIZE(map) ||
+	    of_property_read_u32_array(np, "fb0_map", map, ARRAY_SIZE(map)) ||
+	    map[0] || map[1] != 1 || map[2] || map[3] != 16 ||
+	    of_property_read_u32(np, "fb0_width", &width) ||
+	    of_property_read_u32(np, "fb0_height", &height))
+		return -EINVAL;
+
+	if ((of_property_present(np, "fb0_rot_used") &&
+	     of_property_read_u32(np, "fb0_rot_used", &used)) ||
+	    (of_property_present(np, "fb0_rot_degree") &&
+	     of_property_read_u32(np, "fb0_rot_degree", &degree)) ||
+	    used > 1 || degree != (used ? 3 : 0) ||
+	    (used && !legacy) != of_property_present(np, "allwinner,kms-rotator"))
+		return -EINVAL;
+	p->rotate = used;
+#ifndef CONFIG_AW_DISP2_A133_KMS_ONLY
+	if (width != A133_LEGACY_WIDTH || height != A133_LEGACY_HEIGHT || p->rotate)
+		return -EINVAL;
+#endif
+
+	/* Older dedicated KMS trees expose the panel through /aliases. */
+	lcd = legacy ? of_find_node_by_path("darsos-panel") :
+		       of_parse_phandle(np, "allwinner,kms-lcd", 0);
+	invalid = !of_device_is_available(lcd) ||
+		  !of_device_is_compatible(lcd, "allwinner,sunxi-lcd0") ||
+		  of_property_read_u32(lcd, "lcd_used", &lcd_used) || lcd_used != 1 ||
+		  of_property_read_u32(lcd, "lcd_if", &interface) || interface != LCD_IF_DSI ||
+		  of_property_read_u32(lcd, "lcd_x", &p->x) ||
+		  of_property_read_u32(lcd, "lcd_y", &p->y) ||
+		  of_property_read_u32(lcd, "lcd_ht", &p->ht) ||
+		  of_property_read_u32(lcd, "lcd_vt", &p->vt) ||
+		  of_property_read_u32(lcd, "lcd_hbp", &p->hbp) ||
+		  of_property_read_u32(lcd, "lcd_vbp", &p->vbp) ||
+		  of_property_read_u32(lcd, "lcd_hspw", &p->hspw) ||
+		  of_property_read_u32(lcd, "lcd_vspw", &p->vspw) ||
+		  of_property_read_u32(lcd, "lcd_dclk_freq", &p->mhz);
+	if (!invalid) {
+		of_property_read_u32(lcd, "lcd_width", &p->width_mm);
+		of_property_read_u32(lcd, "lcd_height", &p->height_mm);
+	}
+	of_node_put(lcd);
+
+	/* DE and G2D encode each dimension minus one in 13 bits. */
+	if (invalid || !p->x || !p->y || p->x > BIT(13) || p->y > BIT(13) ||
+	    width != (p->rotate ? p->y : p->x) || height != (p->rotate ? p->x : p->y) ||
+	    p->width_mm > U16_MAX || p->height_mm > U16_MAX ||
+	    !p->mhz || p->mhz > 300 || p->ht > U16_MAX || p->vt > U16_MAX ||
+	    p->ht <= p->x || p->vt <= p->y || p->hbp >= p->ht - p->x || p->vbp >= p->vt - p->y ||
+	    !p->hspw || !p->vspw || p->hspw > p->hbp || p->vspw > p->vbp)
+		return -EINVAL;
+
+	if (!p->rotate)
+		return 0;
+#ifdef CONFIG_AW_DISP2_TSP_KMS_ROTATE
+	return tsp_rot_link(dev);
+#else
+	return -EOPNOTSUPP;
+#endif
+}
+#endif
+
 static u64 disp_dmamask = DMA_BIT_MASK(32);
 static int disp_probe(struct platform_device *pdev)
 {
+	const struct a133_panel *panel = NULL;
 	int i;
 	int ret;
 	int counter = 0;
 
-#ifdef CONFIG_AW_DISP2_TSP_KMS_ROTATE
-	/* Defer before registering callbacks or touching any display hardware. */
-	if (of_machine_is_compatible("trimui,smart-pro")) {
-		ret = tsp_rot_link(&pdev->dev);
+#ifdef CONFIG_AW_DISP2_A133_KMS
+	struct a133_panel config = {};
+
+	if (IS_ENABLED(CONFIG_AW_DISP2_A133_KMS_ONLY) ||
+	    of_property_read_bool(pdev->dev.of_node, "allwinner,kms-with-fbdev")) {
+		ret = a133_kms_prepare(&pdev->dev, &config);
+		if (ret && IS_ENABLED(CONFIG_AW_DISP2_A133_KMS_ONLY))
+			return dev_err_probe(&pdev->dev, ret, "cannot prepare disp2 KMS output\n");
 		if (ret)
-			return dev_err_probe(&pdev->dev, ret, "G2D rotation unavailable\n");
+			dev_warn(&pdev->dev, "invalid KMS config (%d), keeping fbdev\n", ret);
+		else
+			panel = &config;
 	}
 #endif
 #if IS_ENABLED(CONFIG_AW_IOMMU)
@@ -3813,7 +3884,7 @@ static int disp_probe(struct platform_device *pdev)
 	init_disp_ion_mgr(&g_disp_drv.ion_mgr);
 #endif
 
-	disp_init(pdev);
+	disp_init(pdev, panel);
 	ret = sysfs_create_group(&display_dev->kobj, &disp_attribute_group);
 	if (ret)
 		DE_ERR("sysfs_create_group fail\n");
@@ -3831,11 +3902,10 @@ static int disp_probe(struct platform_device *pdev)
 	atomic_set(&g_driver_ref_count, 0);
 
 #ifdef CONFIG_AW_DISP2_A133_KMS
-	if (!ret && (IS_ENABLED(CONFIG_AW_DISP2_A133_KMS_ONLY) ||
-		     of_machine_is_compatible("powkiddy,v20")) &&
+	if (!ret && panel &&
 	    g_disp_drv.mgr[0] && g_disp_drv.mgr[0]->force_set_layer_config &&
 	    g_disp_drv.mgr[0]->force_set_layer_config_exit && !disp_feat_is_using_rcq(0)) {
-		int err = a133_kms_init(&pdev->dev);
+		int err = a133_kms_init(&pdev->dev, panel);
 
 		if (err) {
 			if (IS_ENABLED(CONFIG_AW_DISP2_A133_KMS_ONLY))

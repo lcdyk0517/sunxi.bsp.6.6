@@ -72,6 +72,7 @@
 };
 
 &disp {
+	allwinner,kms-lcd = <&lcd0>;
 	/* disp2 only registers a backlight for a named PWM. 50 kHz = 20000 ns. */
 	pwms = <&pwm 0 20000 0>;
 	pwm-names = "backlight";
@@ -480,6 +481,7 @@
 };
 
 &codec_mach {
+	allwinner,early-codec-jack;
 	status = "okay";
 };
 

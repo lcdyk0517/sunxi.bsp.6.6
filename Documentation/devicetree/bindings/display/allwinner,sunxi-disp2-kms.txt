@@ -1,0 +1,43 @@
+Allwinner A133 disp2 fixed-mode KMS
+===================================
+
+Set allwinner,kms-lcd on the "allwinner,sunxi-disp" node to the phandle
+of its "allwinner,sunxi-lcd0" panel. Dedicated KMS requires a valid panel.
+For compatibility with older device trees without this property, the
+driver accepts the darsos-panel alias and resolves the legacy G2D device
+for rotated output. New images must supply the explicit phandles.
+
+The panel must be enabled, with lcd_used = <1> and lcd_if = <4> (DSI).
+lcd_x and lcd_y are the native pixel dimensions, including for the boot
+logo. The timing comes from lcd_ht, lcd_vt, lcd_hbp, lcd_vbp, lcd_hspw,
+lcd_vspw and lcd_dclk_freq (MHz). Optional lcd_width and lcd_height
+give the native physical dimensions in millimetres. Omit unknown sizes.
+
+The bridge uses one linear XRGB8888 framebuffer. The forced layer and
+the scanout readback both require display 0, VI channel 1, layer 0 and
+z-order 16. fb0_width and fb0_height give the logical resolution.
+For direct scanout they must equal lcd_x and lcd_y respectively.
+
+Example for a portrait panel mounted sideways
+
+&disp {
+        allwinner,kms-lcd = <&lcd0>;
+        fb_num = <1>;
+        fb_format = <4>;
+        fb0_map = <0 1 0 16>;
+        fb0_width = <1280>;
+        fb0_height = <720>;
+        fb0_rot_used = <1>;
+        fb0_rot_degree = <3>;
+        allwinner,kms-rotator = <&g2d>;
+};
+
+For 270-degree scanout, set all three rotation properties as shown and
+exchange the native width and height. The rotator must be an enabled
+"allwinner,sunxi-g2d" device in the same DMA domain. This path requires
+dedicated KMS with the G2D rotation option. Omit the three properties
+for direct scanout.
+
+For optional legacy fbdev coexistence, the disp node also needs the
+boolean allwinner,kms-with-fbdev. This mode only supports direct scanout
+with two 640x480 XRGB8888 pages. Dedicated KMS ignores this flag.

@@ -1380,22 +1380,32 @@ static int sw_uart_select_gpio_state(struct pinctrl *pctrl, char *name, u32 no, 
 
 static int sw_uart_request_gpio(struct sw_uart_port *sw_uport)
 {
+	int ret;
+
 	if (sw_uport->card_print)
 		return 0;
 
 	sw_uport->pctrl = devm_pinctrl_get(sw_uport->port.dev);
 
-	if (IS_ERR_OR_NULL(sw_uport->pctrl)) {
-		sunxi_info(sw_uport->port.dev, "UART%d devm_pinctrl_get() failed! return %ld\n", sw_uport->id, PTR_ERR(sw_uport->pctrl));
-		return -1;
+	if (IS_ERR(sw_uport->pctrl)) {
+		ret = PTR_ERR(sw_uport->pctrl);
+		sw_uport->pctrl = NULL;
+		/* Leave firmware muxing alone on ports without pin states. */
+		if (ret == -ENODEV &&
+		    !device_property_present(sw_uport->port.dev, "pinctrl-0"))
+			return 0;
+		return dev_err_probe(sw_uport->port.dev, ret, "cannot get UART pinctrl\n");
 	}
+
+	if (!sw_uport->pctrl)
+		return 0;
 
 	return sw_uart_select_gpio_state(sw_uport->pctrl, PINCTRL_STATE_DEFAULT, sw_uport->id, sw_uport->port.dev);
 }
 
 static void sw_uart_release_gpio(struct sw_uart_port *sw_uport)
 {
-	if (sw_uport->card_print)
+	if (sw_uport->card_print || !sw_uport->pctrl)
 		return;
 
 	devm_pinctrl_put(sw_uport->pctrl);
@@ -2332,7 +2342,7 @@ static int sw_uart_suspend(struct device *dev)
 		uart_suspend_port(&sw_uart_driver, port);
 
 		if (SW_UART_NEED_SUSPEND(port)) {
-			if (!sw_uport->card_print)
+			if (!sw_uport->card_print && sw_uport->pctrl)
 				sw_uart_select_gpio_state(sw_uport->pctrl,
 					PINCTRL_STATE_SLEEP, sw_uport->id,
 					dev);
@@ -2351,7 +2361,7 @@ static int sw_uart_resume(struct device *dev)
 	if (port) {
 		if (SW_UART_NEED_SUSPEND(port)) {
 			sw_uart_regulator_enable(dev->platform_data);
-			if (!sw_uport->card_print)
+			if (!sw_uport->card_print && sw_uport->pctrl)
 				sw_uart_select_gpio_state(sw_uport->pctrl,
 					PINCTRL_STATE_DEFAULT, sw_uport->id,
 					dev);

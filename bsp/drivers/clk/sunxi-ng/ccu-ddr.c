@@ -27,6 +27,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
+#include <sunxi-ddr.h>
 #include <sunxi-sip.h>
 
 #define DRIVER_NAME	"DDR-Clock-Driver"
@@ -427,6 +428,25 @@ static bool tsp_dfs_handoff(struct device_node *dram, struct sunxi_ddrclk *ddrcl
 	       !of_property_read_u32(dram, "dram_para[30]", &tpr13) && (tpr13 & BIT(2));
 }
 
+static bool tsps_dfs_handoff(struct device_node *dram_np, struct sunxi_ddrclk *ddrclk)
+{
+	u32 tpr13, marker, type, last_div;
+
+	/* The handshake itself requests two real transitions before devfreq
+	 * probes. Require Boot0's DFS enable bit even for this initial probe.
+	 */
+	if (of_property_read_u32(dram_np, "dram_para[30]", &tpr13) &&
+	    of_property_read_u32(dram_np, "dram_para30", &tpr13))
+		return false;
+
+	return (tpr13 & BIT(2)) &&
+	       ddrclk->dram_clk == 1200 && ddrclk->dram_div == 0x09050403 &&
+	       !of_property_read_u32(dram_np, "dram_para01", &type) && type == 8 &&
+	       !of_property_read_u32(dram_np, "dram_para69", &marker) &&
+	       !of_property_read_u32(dram_np, "dram_para77", &last_div) &&
+	       marker == 0x44530204 && (last_div & 0x0300001f) == 17;
+}
+
 static int ddr_clock_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -435,8 +455,8 @@ static int ddr_clock_probe(struct platform_device *pdev)
 	struct sunxi_ddrclk *ddrclk;
 	struct clk_init_data init;
 	struct clk *clk, *parent_clk;
-	const char *parent_name, *model;
-	u32 marker, type, last_div;
+	const char *parent_name;
+	enum sunxi_ddr_profile profile;
 	bool tsps;
 	int ret = 0;
 
@@ -478,18 +498,20 @@ static int ddr_clock_probe(struct platform_device *pdev)
 			return -ENODEV;
 		}
 	}
-	tsps = IS_ENABLED(CONFIG_ARCH_SUN55IW3) &&
-	       !of_property_read_string(of_root, "model", &model) &&
-	       !strcmp(model, "TrimUI Smart Pro S") &&
-	       ddrclk->dram_clk == 1200 && ddrclk->dram_div == 0x09050403 &&
-	       !of_property_read_u32(dram_np, "dram_para01", &type) && type == 8 &&
-	       !of_property_read_u32(dram_np, "dram_para69", &marker) &&
-	       !of_property_read_u32(dram_np, "dram_para77", &last_div) &&
-	       marker == 0x44530204 && (last_div & 0x0300001f) == 17;
-	ddrclk->powkiddy_ddr3 = of_machine_is_compatible("powkiddy,v20") ||
-				     of_machine_is_compatible("powkiddy,v90s");
-	ddrclk->brick_lpddr3 = of_machine_is_compatible("trimui,brick");
-	ddrclk->tsp_lpddr4 = of_machine_is_compatible("trimui,smart-pro");
+	profile = sunxi_ddr_profile(np);
+	/* A boot argument alone cannot establish the SCP command format.
+	 * Keep ordinary BSP divider tables working without the extension.
+	 */
+	if (profile == SUNXI_DDR_INVALID ||
+	    (profile == SUNXI_DDR_LEGACY && IS_ENABLED(CONFIG_ARCH_SUN50IW10) &&
+	     (v20_dfs8 || brick_dfs8 || tsp_dfs))) {
+		dev_warn(dev, "missing or invalid SCP DFS profile, keeping boot rate\n");
+		ddrclk->dram_div = 0;
+	}
+	tsps = profile == SUNXI_DDR_SUN55IW3_LPDDR4 && tsps_dfs_handoff(dram_np, ddrclk);
+	ddrclk->powkiddy_ddr3 = profile == SUNXI_DDR_SUN50IW10_DDR3;
+	ddrclk->brick_lpddr3 = profile == SUNXI_DDR_SUN50IW10_LPDDR3;
+	ddrclk->tsp_lpddr4 = profile == SUNXI_DDR_SUN50IW10_LPDDR4;
 	if (ddrclk->tsp_lpddr4 && !tsp_dfs_handoff(dram_np, ddrclk)) {
 		if (tsp_dfs || ddrclk->dram_div)
 			dev_warn(dev, "Smart Pro LPDDR4 profile mismatch, keeping boot rate\n");
@@ -554,9 +576,17 @@ static int ddr_clock_probe(struct platform_device *pdev)
 	if (brick_dfs8 && ddrclk->brick_lpddr3 && ddrclk->dram_div)
 		ddrclk->dfs8 = true;
 
+	/* The four physical DDR3 slots also need the trained PLL and /4
+	 * boot divider. Validate them here before advertising any rates.
+	 */
+	if (ddrclk->powkiddy_ddr3 && ddrclk->dram_div &&
+	    (clk_get_rate(parent_clk) != 1584000000UL ||
+	     (readl(ddrclk->ccmu_base + 0x800) & 0x0300001f) != 3)) {
+		dev_warn(dev, "unexpected DDR3 clock, keeping boot rate\n");
+		ddrclk->dram_div = 0;
+	}
+
 	if (v20_dfs8 && ddrclk->powkiddy_ddr3 && ddrclk->dram_div &&
-	    clk_get_rate(parent_clk) == 1584000000UL &&
-	    (readl(ddrclk->ccmu_base + 0x800) & 0x0300001f) == 3 &&
 	    readl(ddrclk->ccmu_base + 0x028) == 0xb9003100 &&
 	    readl(ddrclk->ccmu_base + 0x128) == 0xd1303333) {
 		ddrclk->dfs8 = true;

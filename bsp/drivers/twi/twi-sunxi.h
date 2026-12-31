@@ -444,6 +444,7 @@ struct sunxi_twi {
 	int irq_flag;
 	unsigned int twi_drv_used;
 	unsigned int no_suspend;
+	bool defer_suspend;
 	unsigned int pkt_interval;
 	struct sunxi_twi_dma *dma_tx;
 	struct sunxi_twi_dma *dma_rx;

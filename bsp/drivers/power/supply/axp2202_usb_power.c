@@ -461,8 +461,8 @@ static int axp2202_usb_probe(struct platform_device *pdev)
 
 	/* parse device tree and set register */
 	axp2202_usb_parse_device_tree(usb_power);
-	usb_power->debounce_vbus = of_machine_is_compatible("powkiddy,v20") ||
-				   of_machine_is_compatible("powkiddy,v90s");
+	usb_power->debounce_vbus = of_property_read_bool(pdev->dev.of_node,
+							"x-powers,debounce-vbus");
 	usb_power->vbus_sample = -1;
 	usb_power->vbus_online = -1;
 

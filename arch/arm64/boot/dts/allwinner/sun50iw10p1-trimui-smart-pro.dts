@@ -74,8 +74,14 @@
 	status = "okay";
 };
 
-/* Do not deliver the press that woke the system to logind a second time. */
+&ddr_clk {
+	allwinner,scp-dfs-profile = "sun50iw10-lpddr4-v1";
+};
+
 &twi6 {
+	allwinner,defer-suspend-to-noirq;
+
+	/* Consume the press that woke the system before it reaches logind. */
 	pmu@34 {
 		powerkey {
 			darsos,consume-wakeup-key;
@@ -115,6 +121,7 @@
 };
 
 &disp {
+	allwinner,kms-rotator = <&g2d>;
 	fb0_width = <1280>;
 	fb0_height = <720>;
 	fb0_rot_used = <1>;
@@ -125,8 +132,6 @@
 	lcd_driver_name = "OTM1289A";
 	lcd_x = <720>;
 	lcd_y = <1280>;
-	lcd_width = <135>;
-	lcd_height = <216>;
 	lcd_dclk_freq = <70>;
 	lcd_hbp = <88>;
 	lcd_ht = <880>;

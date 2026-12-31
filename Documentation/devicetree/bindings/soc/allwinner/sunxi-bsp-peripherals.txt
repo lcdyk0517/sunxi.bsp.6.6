@@ -1,0 +1,36 @@
+Allwinner BSP peripheral options
+================================
+
+The following optional booleans apply to the device containing the
+property. Omit them to use the default behaviour for that peripheral.
+
+allwinner,sunxi-snd-mach
+
+  allwinner,early-codec-jack
+    Create the jack before binding the codec component when the codec
+    performs jack detection. Other detection methods are unaffected.
+
+allwinner,sunxi-snd-codec
+
+  allwinner,threaded-jack-irq
+    Run jack detection in a threaded interrupt with IRQF_ONESHOT. Use
+    this if a partial insertion can synchronously cancel amplifier work.
+
+x-powers,axp2202-usb-power-supply
+
+  x-powers,debounce-vbus
+    Require two matching VBUS samples before publishing a state change.
+
+allwinner,sun50i-twi
+
+  allwinner,defer-suspend-to-noirq
+    Keep the adapter available until threaded PMIC interrupts have
+    drained. Requires no_suspend = <1> so that resume_noirq reopens
+    the adapter before interrupt replay.
+
+x-powers,axp2101-pek
+
+  darsos,consume-wakeup-key
+    Suppress the wakeup key event during resume and disable key repeat.
+    Use this when userspace would treat the same press as a new request
+    to suspend.

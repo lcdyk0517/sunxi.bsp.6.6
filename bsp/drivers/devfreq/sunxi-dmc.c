@@ -30,6 +30,7 @@
 #include <linux/pm_opp.h>
 #include <linux/suspend.h>
 #include <linux/time.h>
+#include <sunxi-ddr.h>
 #include "../crashdump/sunxi-crashdump.h"
 
 #define DRIVER_NAME	"devfreq Driver"
@@ -307,42 +308,37 @@ static void sunxi_dmc_remove_opps(void *data)
  * that exact set without changing the clock. Reject incomplete tables and
  * rates above the boot frequency before devfreq can request a transition.
  */
-static int sunxi_dmc_add_opps(struct sunxi_dmcfreq *dmc, u32 dram_div)
+static int sunxi_dmc_add_opps(struct sunxi_dmcfreq *dmc)
 {
-	unsigned int count = (dram_div & 0x1f) == 3 ? 4 : 8;
-	unsigned long prev = 0;
-	unsigned int i;
+	unsigned long rates[8], prev = 0;
+	unsigned int count = 0, i;
 	int ret;
 
-	ret = devm_add_action_or_reset(dmc->dev, sunxi_dmc_remove_opps, dmc->dev);
-	if (ret)
-		return ret;
-
-	for (i = 0; i < count; i++) {
+	for (;;) {
 		long rate = clk_round_rate(dmc->dmc_clk, prev + 1);
 
 		if (rate < 0)
 			return rate;
-		if (!i && dram_div == 0x07050403 && rate == 316800000 &&
-		    (of_machine_is_compatible("powkiddy,v20") ||
-		     of_machine_is_compatible("powkiddy,v90s")) &&
-		    clk_round_rate(dmc->dmc_clk, ULONG_MAX) == 792000000)
-			count = 8;
-		if (!i && dram_div == 0x07050403 && rate == (3072000000UL / 11) &&
-		    of_machine_is_compatible("trimui,brick") &&
-		    clk_round_rate(dmc->dmc_clk, ULONG_MAX) == 768000000)
-			count = 8;
-		if (!i && rate == 288000000 && of_machine_is_compatible("trimui,smart-pro"))
-			count = 8;
-		if (rate <= prev || rate > dmc->rate)
+		if (rate == prev)
+			break;
+		if (rate < prev || rate > dmc->rate || count == ARRAY_SIZE(rates))
 			return -EINVAL;
-		ret = dev_pm_opp_add(dmc->dev, rate, 0);
-		if (ret)
-			return ret;
+		rates[count++] = rate;
 		prev = rate;
 	}
+	if ((count != 4 && count != 8) || prev != dmc->rate)
+		return -EINVAL;
 
-	return prev == dmc->rate ? 0 : -EINVAL;
+	ret = devm_add_action_or_reset(dmc->dev, sunxi_dmc_remove_opps, dmc->dev);
+	if (ret)
+		return ret;
+	for (i = 0; i < count; i++) {
+		ret = dev_pm_opp_add(dmc->dev, rates[i], 0);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
 }
 
 static void sunxi_dmc_disable_event(void *data)
@@ -361,11 +357,13 @@ static int sunxi_dmcfreq_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct device_node *np = pdev->dev.of_node;
 	struct device_node *dram_np;
+	struct of_phandle_args clk_spec;
 	struct sunxi_dmcfreq *dmcfreq;
+	enum sunxi_ddr_profile profile;
 	const char *governor = DEVFREQ_GOV_PERFORMANCE;
 	unsigned int tpr13;
 	unsigned int dram_div;
-	int rc = 0;
+	int index, rc;
 
 	dram_np = of_find_node_by_path("/dram");
 	if (!dram_np) {
@@ -395,64 +393,48 @@ static int sunxi_dmcfreq_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(dmcfreq->dmc_clk), "missing DRAM clock\n");
 
 	dmcfreq->rate = clk_get_rate(dmcfreq->dmc_clk);
-	if (!(tpr13 & DEVFREQ_EN) || !dram_div) {
+	if (!(tpr13 & DEVFREQ_EN) || !dram_div ||
+	    clk_round_rate(dmcfreq->dmc_clk, 1) == dmcfreq->rate) {
 		sunxi_info(dev, "DRAM fixed at %lu Hz (firmware DFS %s, dividers %#x)\n",
 			   dmcfreq->rate, tpr13 & DEVFREQ_EN ? "on" : "off", dram_div);
 		return -ENODEV;
 	}
 
-	/* Both profiles require the same four Boot0 training slots.
-	 * The clock provider handles any extra firmware requests.
+	/* Only policy and failure handling depend on the firmware ABI.
+	 * The clock provider owns the divider table and all training checks.
 	 */
-	if (of_machine_is_compatible("powkiddy,v20") ||
-	    of_machine_is_compatible("powkiddy,v90s")) {
-		long lowest = clk_round_rate(dmcfreq->dmc_clk, 1);
-
-		if (lowest != 396000000 && lowest != 316800000) {
-			dev_info(dev, "DRAM fixed at %lu Hz (no matching Powkiddy DDR3 profile)\n",
-				 dmcfreq->rate);
-			return -ENODEV;
-		}
-		if (dram_div != 0x07050403)
-			return dev_err_probe(dev, -EINVAL, "unexpected DDR3 dividers %#x\n",
-					     dram_div);
+	index = of_property_match_string(np, "clock-names", "dram");
+	if (index < 0)
+		return index;
+	rc = of_parse_phandle_with_args(np, "clocks", "#clock-cells", index, &clk_spec);
+	if (rc)
+		return rc;
+	profile = sunxi_ddr_profile(clk_spec.np);
+	of_node_put(clk_spec.np);
+	switch (profile) {
+	case SUNXI_DDR_SUN50IW10_DDR3:
 		governor = v20_manual ?
 			DEVFREQ_GOV_USERSPACE : DEVFREQ_GOV_SIMPLE_ONDEMAND;
-	} else if (of_machine_is_compatible("trimui,brick")) {
-		unsigned long lowest = dmcfreq->rate == 768000000 ? (3072000000UL / 11) : 336000000;
-
-		/* A rejected handoff exposes only the fixed boot rate. */
-		if (clk_round_rate(dmcfreq->dmc_clk, lowest) != lowest) {
-			dev_info(dev, "DRAM fixed at %lu Hz (no matching Brick LPDDR3 profile)\n",
-				 dmcfreq->rate);
-			return -ENODEV;
-		}
-		if (dram_div != 0x07050403 ||
-		    (dmcfreq->rate != 672000000 && dmcfreq->rate != 768000000))
-			return dev_err_probe(dev, -EINVAL, "unexpected Brick LPDDR3 profile\n");
+		break;
+	case SUNXI_DDR_SUN50IW10_LPDDR3:
 		governor = DEVFREQ_GOV_SIMPLE_ONDEMAND;
-	} else if (of_machine_is_compatible("trimui,smart-pro")) {
-		long lowest = clk_round_rate(dmcfreq->dmc_clk, 1);
-
-		/* Both profiles boot at /4. Only a validated clock provider
-		 * can round down to /8 (four rates) or /11 (eight rates).
-		 */
-		if (dram_div != 0x07050403 || dmcfreq->rate != 792000000 ||
-		    (lowest != 396000000 && lowest != 288000000)) {
-			dev_info(dev, "DRAM fixed at %lu Hz (no matching Smart Pro LPDDR4 profile)\n",
-				 dmcfreq->rate);
-			return -ENODEV;
-		}
+		break;
+	case SUNXI_DDR_SUN50IW10_LPDDR4:
 		dmcfreq->tsp_lpddr4 = true;
 		governor = tsp_manual ?
 			DEVFREQ_GOV_USERSPACE : DEVFREQ_GOV_SIMPLE_ONDEMAND;
+		break;
+	case SUNXI_DDR_LEGACY:
+		break;
+	default:
+		return -ENODEV;
 	}
 
 	dmcfreq->edev = devfreq_event_get_edev_by_phandle(dev, "devfreq-events", 0);
 	if (IS_ERR(dmcfreq->edev))
 		return dev_err_probe(dev, -EPROBE_DEFER, "waiting for DFI counter\n");
 
-	rc = sunxi_dmc_add_opps(dmcfreq, dram_div);
+	rc = sunxi_dmc_add_opps(dmcfreq);
 	if (rc)
 		return dev_err_probe(dev, rc, "invalid DRAM divider table %#x\n", dram_div);
 
