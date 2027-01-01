@@ -4,7 +4,7 @@
 #include "sun50iw10p1.dtsi"
 
 / {
-	model = "Allwinner A133 Ceres B7";
+	model = "Diium D40MAX";
 	compatible = "allwinner,ceres-b7", "allwinner,sun50iw10p1", "arm,sun50iw10p1";
 
 	aliases {
