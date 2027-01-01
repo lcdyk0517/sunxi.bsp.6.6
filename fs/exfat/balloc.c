@@ -4,6 +4,7 @@
  */
 
 #include <linux/blkdev.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/buffer_head.h>
 
@@ -50,7 +51,7 @@ static int exfat_allocate_bitmap(struct super_block *sb,
 {
 	struct exfat_sb_info *sbi = EXFAT_SB(sb);
 	long long map_size;
-	unsigned int i, need_map_size;
+	unsigned int i, need_map_size, next = 0;
 	sector_t sector;
 
 	sbi->map_clu = le32_to_cpu(ep->dentry.bitmap.start_clu);
@@ -76,6 +77,21 @@ static int exfat_allocate_bitmap(struct super_block *sb,
 
 	sector = exfat_cluster_to_sector(sbi, sbi->map_clu);
 	for (i = 0; i < sbi->map_sectors; i++) {
+		/* The bitmap is contiguous. Let the block layer merge adjacent
+		 * sectors, but bound speculative I/O and keep sb_bread() below
+		 * responsible for checking every buffer.
+		 */
+		if (i == next) {
+			struct blk_plug plug;
+			unsigned int count = SZ_128K >> sb->s_blocksize_bits;
+
+			count = min(count, sbi->map_sectors - i);
+			blk_start_plug(&plug);
+			for (; next < i + count; next++)
+				sb_breadahead(sb, sector + next);
+			blk_finish_plug(&plug);
+		}
+
 		sbi->vol_amap[i] = sb_bread(sb, sector + i);
 		if (!sbi->vol_amap[i]) {
 			/* release all buffers and free vol_amap */

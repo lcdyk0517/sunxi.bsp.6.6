@@ -61,7 +61,7 @@ static int cst66xx_prepare(struct cst66xx *ts)
 	return cst66xx_cmd(ts, CST66XX_CMD_PREPARE);
 }
 
-static int cst66xx_start(struct cst66xx *ts)
+static int cst66xx_start(struct cst66xx *ts, unsigned int settle_ms)
 {
 	static const u32 normal_mode[] = { 0xd0000000, 0xd0000c00, 0xd0000100 };
 	u8 info[50];
@@ -71,8 +71,8 @@ static int cst66xx_start(struct cst66xx *ts)
 	gpiod_set_value_cansleep(ts->reset, 1);
 	usleep_range(8000, 9000);
 	gpiod_set_value_cansleep(ts->reset, 0);
-	/* On B7 the first wake command can still NACK at 50 ms. */
-	msleep(80);
+	/* The first command can still NACK 80 ms after initial power-up. */
+	msleep(settle_ms);
 
 	for (attempt = 0; attempt < 4; attempt++) {
 		ret = cst66xx_prepare(ts);
@@ -223,7 +223,7 @@ static int cst66xx_resume(struct device *dev)
 	 */
 	WRITE_ONCE(ts->restarting, true);
 	enable_irq(ts->client->irq);
-	ret = cst66xx_start(ts);
+	ret = cst66xx_start(ts, 80);
 	if (!ret)
 		ret = cst66xx_cmd(ts, CST66XX_CMD_ACK);
 	WRITE_ONCE(ts->restarting, false);
@@ -257,7 +257,7 @@ static int cst66xx_probe(struct i2c_client *client)
 	ret = devm_regulator_get_enable(dev, "vdd");
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to enable supply\n");
-	ret = cst66xx_start(ts);
+	ret = cst66xx_start(ts, 120);
 	if (ret)
 		return dev_err_probe(dev, ret, "controller identification failed\n");
 
