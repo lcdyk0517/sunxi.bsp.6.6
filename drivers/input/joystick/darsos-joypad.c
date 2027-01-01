@@ -16,9 +16,11 @@
 #include <linux/of_platform.h>
 #include <linux/serdev.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/pwm.h>
 #include <linux/regulator/consumer.h>
 #include <linux/workqueue.h>
+#include <asm/unaligned.h>
 
 #define DRV_NAME "darsos-joypad"
 
@@ -692,7 +694,8 @@ static struct platform_driver pad_driver = {
 /* One RX-only UART per half. Both send complete button and stick snapshots. */
 struct pad_port {
 	struct joypad *pad;
-	bool tsps, right;
+	const struct pad_protocol *protocol;
+	bool right;
 	u8 frame[20];
 	u16 center[2];
 	u16 center_sum[2];
@@ -700,15 +703,14 @@ struct pad_port {
 	unsigned int used;
 };
 
-static const s8 key_bits[2][2][ARRAY_SIZE(buttons)] = {
-	{
-		{ -1, -1, -1, -1, 0, -1, 1, -1, -1, -1, 7, -1, -1, 2, 5, 3, 4, -1 },
-		/* TSP right UART: B (south) is bit 5, A (east) is bit 4. */
-		{ 5, 4, 2, 3, -1, 0, -1, 1, 6, 7, -1, -1, -1, -1, -1, -1, -1, -1 },
-	}, {
-		{ -1, -1, -1, -1, 10, -1, 12, -1, -1, -1, 16, 14, -1, 4, 5, 6, 7, -1 },
-		{ 0, 8, 1, 9, -1, 11, -1, 13, 2, 3, -1, -1, 15, -1, -1, -1, -1, -1 },
-	},
+struct pad_protocol {
+	u8 frame_len;
+	u8 end_index;
+	u8 key_bytes;
+	u8 axis_offset[2];
+	bool axis_le;
+	s8 key_bits[2][ARRAY_SIZE(buttons)];
+	int (*stick_axis)(struct pad_port *port, int axis, int raw);
 };
 
 static int scale_stick_axis(int delta, int deadzone, int travel)
@@ -723,19 +725,19 @@ static int scale_stick_axis(int delta, int deadzone, int travel)
 	return delta < 0 ? -value : value;
 }
 
-/* Smart Pro counts down towards the right and downwards. */
-static int tsp_stick_axis(struct pad_port *port, int axis, int raw)
+/* Both axes count down towards the right and downwards. */
+static int descending_stick_axis(struct pad_port *port, int axis, int raw)
 {
 	if (!port->center[axis])
 		port->center[axis] = abs(raw - 2048) <= 192 ? raw : 2048;
 	return scale_stick_axis(port->center[axis] - raw, 96, 1024);
 }
 
-/* Smart Pro S counts up towards the right and upwards. Neutral can be
+/* Axes count up towards the right and upwards. Neutral can be
  * nearly 400 ADC counts off midscale. Wait for a stable cluster on each
  * axis so moving through centre at power-on does not set a new origin.
  */
-static int tsps_stick_axis(struct pad_port *port, int axis, int raw)
+static int calibrated_stick_axis(struct pad_port *port, int axis, int raw)
 {
 	int center = port->center[axis];
 
@@ -764,28 +766,55 @@ static int tsps_stick_axis(struct pad_port *port, int axis, int raw)
 	return scale_stick_axis(axis ? center - raw : raw - center, 144, 1664);
 }
 
+static const struct pad_protocol protocol_8byte = {
+	.frame_len = 8,
+	.end_index = 7,
+	.key_bytes = 1,
+	.axis_offset = { 3, 3 },
+	.axis_le = false,
+	.key_bits = {
+		{ -1, -1, -1, -1, 0, -1, 1, -1, -1, -1, 7, -1, -1, 2, 5, 3, 4, -1 },
+		/* Right UART: B (south) is bit 5, A (east) is bit 4. */
+		{ 5, 4, 2, 3, -1, 0, -1, 1, 6, 7, -1, -1, -1, -1, -1, -1, -1, -1 },
+	},
+	.stick_axis = descending_stick_axis,
+};
+
+static const struct pad_protocol protocol_20byte = {
+	.frame_len = 20,
+	.end_index = 18, /* One more byte follows the end marker. */
+	.key_bytes = 3,
+	.axis_offset = { 6, 10 },
+	.axis_le = true,
+	.key_bits = {
+		{ -1, -1, -1, -1, 10, -1, 12, -1, -1, -1, 16, 14, -1, 4, 5, 6, 7, -1 },
+		{ 0, 8, 1, 9, -1, 11, -1, 13, 2, 3, -1, -1, 15, -1, -1, -1, -1, -1 },
+	},
+	.stick_axis = calibrated_stick_axis,
+};
+
 static void report_frame(struct pad_port *port)
 {
-	const s8 *map = key_bits[port->tsps][port->right];
+	const struct pad_protocol *protocol = port->protocol;
+	const s8 *map = protocol->key_bits[port->right];
 	struct input_dev *input = port->pad->input;
 	const u8 *p = port->frame;
-	unsigned int mask = p[2];
+	unsigned int mask = 0;
 	int i, off, raw;
 
-	if (port->tsps)
-		mask |= p[3] << 8 | p[4] << 16;
+	for (i = 0; i < protocol->key_bytes; i++)
+		mask |= (unsigned int)p[2 + i] << (8 * i);
 	mutex_lock(&port->pad->frame_lock);
 	for (i = 0; i < ARRAY_SIZE(buttons); i++)
 		if (map[i] >= 0)
 			input_report_key(input, buttons[i], !!(mask & BIT(map[i])));
 	for (i = 0; i < 2; i++) {
-		off = (port->tsps ? 6 + 4 * port->right : 3) + 2 * i;
-		raw = port->tsps ? p[off] + 256 * p[off + 1] :
-				   256 * p[off] + p[off + 1];
+		off = protocol->axis_offset[port->right] + 2 * i;
+		raw = protocol->axis_le ? get_unaligned_le16(p + off) :
+					 get_unaligned_be16(p + off);
 		if (raw <= 4095)
 			input_report_abs(input, axes[2 * port->right + i],
-					 port->tsps ? tsps_stick_axis(port, i, raw) :
-					 tsp_stick_axis(port, i, raw));
+					 protocol->stick_axis(port, i, raw));
 	}
 	input_sync(input);
 	mutex_unlock(&port->pad->frame_lock);
@@ -794,9 +823,8 @@ static void report_frame(struct pad_port *port)
 static int pad_receive(struct serdev_device *serdev, const u8 *data, size_t count)
 {
 	struct pad_port *port = serdev_device_get_drvdata(serdev);
-	unsigned int len = port->tsps ? 20 : 8;
-	/* Smart Pro S sends one more byte after the end marker. */
-	unsigned int end = port->tsps ? 18 : 7;
+	unsigned int len = port->protocol->frame_len;
+	unsigned int end = port->protocol->end_index;
 	size_t i;
 	u8 *next;
 
@@ -834,6 +862,9 @@ static int port_probe(struct serdev_device *serdev)
 	port = devm_kzalloc(dev, sizeof(*port), GFP_KERNEL);
 	if (!port)
 		return -ENOMEM;
+	port->protocol = device_get_match_data(dev);
+	if (!port->protocol)
+		return -ENODEV;
 	np = of_parse_phandle(dev->of_node, "joypad", 0);
 	if (!np)
 		return -EINVAL;
@@ -859,7 +890,6 @@ static int port_probe(struct serdev_device *serdev)
 		return ret;
 
 	port->right = device_property_read_bool(dev, "right-half");
-	port->tsps = of_device_is_compatible(dev->of_node, "trimui,tsps-pad");
 	serdev_device_set_drvdata(serdev, port);
 	serdev_device_set_client_ops(serdev, &port_ops);
 	ret = devm_serdev_device_open(dev, serdev);
@@ -870,8 +900,8 @@ static int port_probe(struct serdev_device *serdev)
 }
 
 static const struct of_device_id port_match[] = {
-	{ .compatible = "trimui,tsp-pad" },
-	{ .compatible = "trimui,tsps-pad" },
+	{ .compatible = "trimui,tsp-pad", .data = &protocol_8byte },
+	{ .compatible = "trimui,tsps-pad", .data = &protocol_20byte },
 	{}
 };
 MODULE_DEVICE_TABLE(of, port_match);

@@ -21,6 +21,18 @@ Optional property
   Omit this property on systems using the legacy BSP divider table. An
   unknown or incompatible profile keeps the clock at its boot rate.
 
+Optional properties of the "allwinner,sunxi-dmc" consumer
+
+  allwinner,boot-boost-ms (u32)
+  For the specified number of milliseconds after devfreq registration,
+  report a busy controller to the governor. This avoids a premature
+  downclock during asynchronous display startup. Defaults to zero.
+
+  allwinner,require-boot-rate-on-suspend (boolean)
+  Verify the actual memory clock after devfreq suspend. Refuse standby
+  if the firmware did not restore the trained boot rate. The
+  sun50iw10-lpddr4-v1 ABI already requires this check unconditionally.
+
 Example
 
   &ddr_clk {

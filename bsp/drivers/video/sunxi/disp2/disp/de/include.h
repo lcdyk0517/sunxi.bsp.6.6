@@ -922,13 +922,11 @@ struct disp_panel_para {
 	unsigned int lcd_hv_data_polarity;
 	struct clk_div_ajust tcon_clk_div_ajust;
 	struct disp_panel_convert_info convert_info;
-};
 
-static inline bool disp_is_ceres_b7_720(const struct disp_panel_para *panel)
-{
-	return IS_ENABLED(CONFIG_LCD_SUPPORT_CERES_B7_720) &&
-	       !strcmp(panel->lcd_driver_name, "ceres_b7_720");
-}
+	u32 dsi_tcon_clock_hz;
+	u32 dsi_phy_revision_mask;
+	bool dsi_no_video_frame_start;
+};
 
 struct disp_panel_para_mapping {
 	enum disp_tv_mode tv_mode;

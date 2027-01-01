@@ -189,6 +189,7 @@
 /* Hold the training rate through the initial DSI power-on sequence. */
 &{/sunxi-dmcfreq} {
 	allwinner,boot-boost-ms = <2500>;
+	allwinner,require-boot-rate-on-suspend;
 };
 
 &ddr_clk {
@@ -353,6 +354,10 @@
 	lcd_width = <62>;
 	lcd_height = <83>;
 	lcd_dclk_freq = <37>;
+	/* The D-PHY derives its lane clock independently of TCON. */
+	allwinner,dsi-tcon-clock-hz = <288000000>;
+	allwinner,dsi-phy-revision-mask = <0x7>;
+	allwinner,dsi-no-video-frame-start;
 	lcd_hbp = <49>;
 	lcd_ht = <816>;
 	lcd_hspw = <5>;

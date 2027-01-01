@@ -13,6 +13,20 @@ logo. The timing comes from lcd_ht, lcd_vt, lcd_hbp, lcd_vbp, lcd_hspw,
 lcd_vspw and lcd_dclk_freq (MHz). Optional lcd_width and lcd_height
 give the native physical dimensions in millimetres. Omit unknown sizes.
 
+Optional properties of the DSI LCD node
+
+  allwinner,dsi-tcon-clock-hz (u32)
+  Specify the TCON input rate in Hz when it is independent of the DSI
+  lane clock. Zero or absent selects the normal pixel clock multiplier.
+
+  allwinner,dsi-phy-revision-mask (u32)
+  Select which bits of the SoC version are relevant for D-PHY setup.
+  Zero or absent keeps the full version.
+
+  allwinner,dsi-no-video-frame-start (boolean)
+  Leave the video frame start bit clear in BASIC_CTL1. When absent the
+  host sets this bit for video mode.
+
 The bridge uses one linear XRGB8888 framebuffer. The forced layer and
 the scanout readback both require display 0, VI channel 1, layer 0 and
 z-order 16. fb0_width and fb0_height give the logical resolution.

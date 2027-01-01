@@ -210,6 +210,25 @@ static s32 disp_lcd_is_used(struct disp_device *lcd)
 	return ret;
 }
 
+static void lcd_parse_dsi_config(u32 disp, struct disp_panel_para *panel)
+{
+	struct device_node *np;
+	char compat[32];
+
+	snprintf(compat, sizeof(compat), "allwinner,sunxi-lcd%u", disp);
+	np = of_find_compatible_node(NULL, NULL, compat);
+	if (!np)
+		return;
+
+	of_property_read_u32(np, "allwinner,dsi-tcon-clock-hz",
+			     &panel->dsi_tcon_clock_hz);
+	of_property_read_u32(np, "allwinner,dsi-phy-revision-mask",
+			     &panel->dsi_phy_revision_mask);
+	panel->dsi_no_video_frame_start =
+		of_property_read_bool(np, "allwinner,dsi-no-video-frame-start");
+	of_node_put(np);
+}
+
 static s32 lcd_parse_panel_para(u32 disp, struct disp_panel_para *info)
 {
 	s32 ret = 0;
@@ -871,17 +890,10 @@ static s32 lcd_clk_config(struct disp_device *lcd)
 	memset(&clk_info, 0, sizeof(struct lcd_clk_info));
 	disp_al_lcd_get_clk_info(lcd->hwdev_index, &clk_info,
 				 &lcdp->panel_info);
-	dclk_rate = lcdp->panel_info.lcd_dclk_freq * 1000000;	/* Mhz -> hz */
-	if (lcdp->panel_info.lcd_if == LCD_IF_DSI) {
-		lcd_rate = dclk_rate * clk_info.dsi_div;
-		/*
-		 * The B7 BSP rounds the video PLL up to 288 MHz and feeds it
-		 * undivided to TCON (internal /4). Keep the independent D-PHY
-		 * at 37 MHz * 6. Asking CCF for 222 MHz on TCON would let it
-		 * retune the parent to 444 MHz and use a /2 divider instead.
-		 */
-		if (disp_is_ceres_b7_720(&lcdp->panel_info))
-			lcd_rate = 288000000;
+	panel = &lcdp->panel_info;
+	dclk_rate = panel->lcd_dclk_freq * 1000000;	/* Mhz -> hz */
+	if (panel->lcd_if == LCD_IF_DSI) {
+		lcd_rate = panel->dsi_tcon_clock_hz ?: dclk_rate * clk_info.dsi_div;
 #ifndef CONFIG_ARCH_SUN55IW3
 		pll_rate = lcd_rate * clk_info.lcd_div;
 	} else {
@@ -956,12 +968,10 @@ static s32 lcd_clk_config(struct disp_device *lcd)
 		}
 	}
 #endif
-	panel = &lcdp->panel_info;
-#if defined(SUPPORT_DSI) && IS_ENABLED(CONFIG_ARCH_SUN50IW10)
-	/* TCON does not generate the panel clock in this mode. */
-	if (disp_is_ceres_b7_720(panel) && lcd_rate_set == lcd_rate)
+	/* An independently clocked TCON cannot tell us the D-PHY pixel rate. */
+	if (panel->lcd_if == LCD_IF_DSI && panel->dsi_tcon_clock_hz &&
+	    lcd_rate_set == lcd_rate)
 		return 0;
-#endif
 	/* v0.18b: for DSI the pixel clock is lcd_rate / dsi_div (6), not
 	 * lcd_rate / tcon_div (4).  With tcon-lcd0 = 150MHz this makes
 	 * dclk_rate_set = 25MHz, matching the panel request, so the bogus
@@ -3430,6 +3440,8 @@ static s32 disp_lcd_init(struct disp_device *lcd, int lcd_index)
 			lcd_parse_panel_para(lcd_index, &lcdp->panel_info);
 		else
 			pq_lcd_parse_panel_para(lcdp);
+		if (lcdp->panel_info.lcd_if == LCD_IF_DSI)
+			lcd_parse_dsi_config(lcd_index, &lcdp->panel_info);
 		lcdp->panel_extend_info.lcd_cmap_en = lcdp->panel_info.lcd_cmap_en;
 		lcdp->panel_extend_info.lcd_gamma_en = lcdp->panel_info.lcd_gamma_en;
 		if (lcdp->panel_extend_info.lcd_gamma_en ||
