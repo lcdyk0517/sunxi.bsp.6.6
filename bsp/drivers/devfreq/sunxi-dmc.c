@@ -52,6 +52,7 @@ struct sunxi_dmcfreq {
 	struct mutex lock;
 	bool tsp_lpddr4;
 	bool tsp_failed;
+	ktime_t boot_boost_until;
 
 	int input_boost_enable;
 	int input_boost_time;
@@ -282,7 +283,8 @@ static int sunxi_get_dev_status(struct device *dev,
 
 	stat->current_frequency = clk_get_rate(dmcfreq->dmc_clk);
 	/* Let the governor apply its normal limits, even during input boost. */
-	stat->busy_time = atomic_read(&dmcfreq->input_set_target_max) ?
+	stat->busy_time = (atomic_read(&dmcfreq->input_set_target_max) ||
+			   ktime_before(ktime_get(), dmcfreq->boot_boost_until)) ?
 			  edata.total_count : edata.load_count;
 	stat->total_time = edata.total_count;
 
@@ -363,6 +365,7 @@ static int sunxi_dmcfreq_probe(struct platform_device *pdev)
 	const char *governor = DEVFREQ_GOV_PERFORMANCE;
 	unsigned int tpr13;
 	unsigned int dram_div;
+	u32 boot_boost_ms;
 	int index, rc;
 
 	dram_np = of_find_node_by_path("/dram");
@@ -452,6 +455,13 @@ static int sunxi_dmcfreq_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, dmcfreq);
 	dmcfreq->profile.initial_freq = dmcfreq->rate;
+	/* Some panels start asynchronously while the governor is already
+	 * polling. Keep the trained rate during cold initialization so an
+	 * early idle sample cannot race the first scanout with a DFS switch.
+	 * The normal devfreq limits and firmware timeouts still apply.
+	 */
+	if (!of_property_read_u32(np, "allwinner,boot-boost-ms", &boot_boost_ms))
+		dmcfreq->boot_boost_until = ktime_add_ms(ktime_get(), boot_boost_ms);
 	dmcfreq->profile.polling_ms = 100;
 	dmcfreq->profile.target = sunxi_dmc_target;
 	dmcfreq->profile.get_dev_status = sunxi_get_dev_status;
@@ -521,10 +531,10 @@ static __maybe_unused int sunxi_dmcfreq_suspend(struct device *dev)
 	/* Global devfreq_suspend() already attempted the switch and only
 	 * logged errors. A nested suspend returns success even on failure.
 	 */
-	if (dmcfreq->tsp_lpddr4 &&
+	if ((dmcfreq->tsp_lpddr4 || of_machine_is_compatible("allwinner,ceres-b7")) &&
 	    clk_get_rate(dmcfreq->dmc_clk) != dmcfreq->profile.initial_freq) {
 		devfreq_resume_device(dmcfreq->devfreq);
-		dev_err(dev, "Smart Pro DRAM not at boot rate, refusing suspend\n");
+		dev_err(dev, "DRAM not at boot rate, refusing suspend\n");
 		return -EIO;
 	}
 

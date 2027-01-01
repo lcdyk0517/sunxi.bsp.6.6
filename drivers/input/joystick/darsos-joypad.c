@@ -17,6 +17,7 @@
 #include <linux/serdev.h>
 #include <linux/platform_device.h>
 #include <linux/pwm.h>
+#include <linux/regulator/consumer.h>
 #include <linux/workqueue.h>
 
 #define DRV_NAME "darsos-joypad"
@@ -35,6 +36,8 @@ struct pad_axis {
 	struct iio_channel *adc;
 	unsigned int selector;
 	int center;
+	int nominal_mv;
+	int low_mv;
 	bool invert;
 };
 
@@ -166,6 +169,17 @@ static int pad_open(struct input_dev *input)
 
 		if (!axis->adc)
 			continue;
+		if (axis->nominal_mv) {
+			int span = axis->nominal_mv - axis->low_mv;
+
+			/* Ignore a stick held near a stop while opening the pad. */
+			axis->center = axis->nominal_mv;
+			if (!read_axis(pad, axis, &mv) &&
+			    mv >= axis->nominal_mv - span / 4 &&
+			    mv <= axis->nominal_mv + span / 4)
+				axis->center = mv;
+			continue;
+		}
 		axis->center = pad->half_mv;
 		if (!read_axis(pad, axis, &mv) && mv > pad->half_mv / 2 &&
 		    mv < pad->half_mv * 3 / 2)
@@ -185,7 +199,15 @@ static void poll_stick(struct joypad *pad, int first)
 
 		if (read_axis(pad, axis, &mv) < 0)
 			return;
-		mv = clamp(mv - axis->center, -(int)pad->half_mv, (int)pad->half_mv);
+		if (axis->nominal_mv) {
+			/* Normalize unequal potentiometer travel before the radial dead zone. */
+			int span = axis->center - axis->low_mv;
+
+			mv = clamp(mv, axis->low_mv, axis->center + span) - axis->center;
+			mv = mv * (int)pad->half_mv / span;
+		} else {
+			mv = clamp(mv - axis->center, -(int)pad->half_mv, (int)pad->half_mv);
+		}
 		v[i] = axis->invert ? -mv : mv;
 	}
 
@@ -367,6 +389,32 @@ static int setup_motor(struct joypad *pad)
 	return devm_add_action_or_reset(dev, stop_motor, pad);
 }
 
+static int setup_axis_calibration(struct joypad *pad)
+{
+	struct device_node *np = pad->dev->of_node;
+	u32 low[ARRAY_SIZE(axes)], center[ARRAY_SIZE(axes)];
+	int i;
+
+	if (!of_property_present(np, "darsos,axis-low-mv") &&
+	    !of_property_present(np, "darsos,axis-center-mv"))
+		return 0;
+
+	/* These arrays use input axis order X, Y, RX, RY, independent of mux order. */
+	if (of_property_count_u32_elems(np, "darsos,axis-low-mv") != ARRAY_SIZE(axes) ||
+	    of_property_count_u32_elems(np, "darsos,axis-center-mv") != ARRAY_SIZE(axes) ||
+	    of_property_read_u32_array(np, "darsos,axis-low-mv", low, ARRAY_SIZE(low)) ||
+	    of_property_read_u32_array(np, "darsos,axis-center-mv", center, ARRAY_SIZE(center)))
+		return -EINVAL;
+
+	for (i = 0; i < ARRAY_SIZE(axes); i++) {
+		if (!pad->axis[i].adc || center[i] > 10000 || low[i] >= center[i])
+			return -EINVAL;
+		pad->axis[i].low_mv = low[i];
+		pad->axis[i].nominal_mv = center[i];
+	}
+	return 0;
+}
+
 static int setup_sticks(struct joypad *pad)
 {
 	struct device *dev = pad->dev;
@@ -375,7 +423,7 @@ static int setup_sticks(struct joypad *pad)
 	struct gpio_desc *enable;
 	const char *name;
 	char prop[20];
-	int i, n, idx;
+	int i, n, idx, ret;
 
 	pad->half_mv = 900;
 	pad->settle_us = 100;
@@ -385,6 +433,15 @@ static int setup_sticks(struct joypad *pad)
 	if (pad->half_mv > 10000 || pad->deadzone >= pad->half_mv ||
 	    !pad->settle_us || pad->settle_us > 10000)
 		return -EINVAL;
+
+	if (of_property_present(np, "vdd-supply")) {
+		ret = devm_regulator_get_enable(dev, "vdd");
+		if (ret)
+			return ret;
+	}
+	enable = devm_gpiod_get_optional(dev, "adc-power", GPIOD_OUT_HIGH);
+	if (IS_ERR(enable))
+		return PTR_ERR(enable);
 
 	pad->mux = devm_gpiod_get_array_optional(dev, "mux", GPIOD_OUT_LOW);
 	if (IS_ERR(pad->mux))
@@ -430,7 +487,7 @@ static int setup_sticks(struct joypad *pad)
 	for (i = 0; i < ARRAY_SIZE(axes); i += 2)
 		if (!!pad->axis[i].adc != !!pad->axis[i + 1].adc)
 			return -EINVAL;
-	return 0;
+	return setup_axis_calibration(pad);
 }
 
 static int setup_key(struct joypad *pad, struct device_node *np)

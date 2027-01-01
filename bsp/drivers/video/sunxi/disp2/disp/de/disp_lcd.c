@@ -874,6 +874,14 @@ static s32 lcd_clk_config(struct disp_device *lcd)
 	dclk_rate = lcdp->panel_info.lcd_dclk_freq * 1000000;	/* Mhz -> hz */
 	if (lcdp->panel_info.lcd_if == LCD_IF_DSI) {
 		lcd_rate = dclk_rate * clk_info.dsi_div;
+		/*
+		 * The B7 BSP rounds the video PLL up to 288 MHz and feeds it
+		 * undivided to TCON (internal /4). Keep the independent D-PHY
+		 * at 37 MHz * 6. Asking CCF for 222 MHz on TCON would let it
+		 * retune the parent to 444 MHz and use a /2 divider instead.
+		 */
+		if (disp_is_ceres_b7_720(&lcdp->panel_info))
+			lcd_rate = 288000000;
 #ifndef CONFIG_ARCH_SUN55IW3
 		pll_rate = lcd_rate * clk_info.lcd_div;
 	} else {
@@ -949,6 +957,11 @@ static s32 lcd_clk_config(struct disp_device *lcd)
 	}
 #endif
 	panel = &lcdp->panel_info;
+#if defined(SUPPORT_DSI) && IS_ENABLED(CONFIG_ARCH_SUN50IW10)
+	/* TCON does not generate the panel clock in this mode. */
+	if (disp_is_ceres_b7_720(panel) && lcd_rate_set == lcd_rate)
+		return 0;
+#endif
 	/* v0.18b: for DSI the pixel clock is lcd_rate / dsi_div (6), not
 	 * lcd_rate / tcon_div (4).  With tcon-lcd0 = 150MHz this makes
 	 * dclk_rate_set = 25MHz, matching the panel request, so the bogus

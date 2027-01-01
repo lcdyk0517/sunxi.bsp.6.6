@@ -440,7 +440,7 @@ static int xradio_proc(void *arg)
 			rx = 0;
 #endif
 #if BH_PROC_TX
-			tx = atomic_xchg(&hw_priv->proc.proc_tx, 0);
+			tx = atomic_read(&hw_priv->proc.proc_tx);
 #else
 			tx = 0;
 #endif
@@ -459,6 +459,10 @@ static int xradio_proc(void *arg)
 		}
 		PERF_INFO_STAMP_UPDATE(&proc_start_time, &proc_wait, 0);
 
+#if BH_PROC_TX
+		/* Keep the event pending while the processor is suspended. */
+		tx = atomic_xchg(&hw_priv->proc.proc_tx, 0);
+#endif
 		while (rx || tx) {
 			bh_printk(XRADIO_DBG_NIY, "%s rx=%d, tx=%d\n",
 				__func__, rx, tx);
@@ -484,10 +488,10 @@ static int xradio_proc(void *arg)
 					rx = atomic_sub_return(1, &hw_priv->proc.rx_queued);
 					spin_unlock(&hw_priv->proc.lock);
 					if (rx_skb) {
-						ret = wsm_handle_rx(hw_priv, rx_item->flags, &rx_skb);
+						ret = wsm_handle_rx(hw_priv, flags, &rx_skb);
 						/* Reclaim the SKB buffer */
 						if (rx_skb) {
-							if (xradio_put_resv_skb(hw_priv, rx_skb, rx_item->flags))
+							if (xradio_put_resv_skb(hw_priv, rx_skb, flags))
 								xradio_put_skb(hw_priv, rx_skb);
 							rx_skb = NULL;
 						}
@@ -838,16 +842,27 @@ int xradio_bh_suspend(struct xradio_common *hw_priv)
 #else
 	wake_up(&hw_priv->bh_wq);
 #endif
-	return wait_event_timeout(hw_priv->bh_evt_wq, (hw_priv->bh_error ||
-		XRADIO_BH_SUSPENDED == atomic_read(&hw_priv->bh_suspend)),
-		    1 * HZ) ? 0 : -ETIMEDOUT;
+	if (!wait_event_timeout(hw_priv->bh_evt_wq, hw_priv->bh_error ||
+			atomic_read(&hw_priv->bh_suspend) == XRADIO_BH_SUSPENDED, HZ) ||
+	    hw_priv->bh_error) {
+		/* Either cancel the request or accept a racing acknowledgement.
+		 * A failed suspend is not followed by a resume.
+		 */
+		if (atomic_cmpxchg(&hw_priv->bh_suspend, XRADIO_BH_SUSPEND,
+				   XRADIO_BH_RESUMED) != XRADIO_BH_SUSPENDED) {
+#ifdef BH_PROC_THREAD
+			wake_up(&hw_priv->proc.proc_wq);
+#endif
+			return hw_priv->bh_error ? -EIO : -ETIMEDOUT;
+		}
+	}
+	return hw_priv->bh_error ? -EIO : 0;
 }
 
 int xradio_bh_resume(struct xradio_common *hw_priv)
 {
 
 #ifdef MCAST_FWDING
-	int ret;
 	int i = 0;
 	struct xradio_vif *priv = NULL;
 #endif
@@ -864,11 +879,14 @@ int xradio_bh_resume(struct xradio_common *hw_priv)
 	wake_up(&hw_priv->bh_wq);
 #endif
 
-#ifdef MCAST_FWDING
-	ret = wait_event_timeout(hw_priv->bh_evt_wq, (hw_priv->bh_error ||
-	     XRADIO_BH_RESUMED == atomic_read(&hw_priv->bh_suspend)), 1 * HZ) ?
-	     0 : -ETIMEDOUT;
+	if (!wait_event_timeout(hw_priv->bh_evt_wq, hw_priv->bh_error ||
+			atomic_read(&hw_priv->bh_suspend) == XRADIO_BH_RESUMED, HZ) &&
+	    atomic_read(&hw_priv->bh_suspend) != XRADIO_BH_RESUMED)
+		return hw_priv->bh_error ? -EIO : -ETIMEDOUT;
+	if (hw_priv->bh_error)
+		return -EIO;
 
+#ifdef MCAST_FWDING
 	xradio_for_each_vif(hw_priv, priv, i) {
 		if (!priv)
 			continue;
@@ -881,13 +899,8 @@ int xradio_bh_resume(struct xradio_common *hw_priv)
 		}
 	}
 
-	return ret;
-#else
-	return wait_event_timeout(hw_priv->bh_evt_wq, hw_priv->bh_error ||
-		(XRADIO_BH_RESUMED == atomic_read(&hw_priv->bh_suspend)),
-		1 * HZ) ? 0 : -ETIMEDOUT;
 #endif
-
+	return 0;
 }
 
 static inline void wsm_alloc_tx_buffer(struct xradio_common *hw_priv)
@@ -1394,16 +1407,26 @@ static int xradio_bh(void *arg)
 		/* 2--Wait for interrupt time out */
 		if (!status) {
 			DBG_INT_ADD(bh_idle);
-			/* Check if miss interrupt. */
+			/* Do not interpret a stale length after an SDIO read failure. */
 			PERF_INFO_GETTIME(&sdio_reg_time);
-			xradio_bh_read_ctrl_reg(hw_priv, &ctrl_reg);
+			if (xradio_bh_read_ctrl_reg(hw_priv, &ctrl_reg)) {
+				hw_priv->bh_error = __LINE__;
+				break;
+			}
 			PERF_INFO_STAMP(&sdio_reg_time, &sdio_reg, 4);
 			++reg_read;
 			++sdio_reg_cnt2;
 			if (ctrl_reg & HIF_CTRL_NEXT_LEN_MASK) {
-				bh_printk(XRADIO_DBG_WARN, "miss interrupt!\n");
-				DBG_INT_ADD(int_miss_cnt);
-				rx = 1;
+				/* The IRQ may have arrived after the timeout while the
+				 * SDIO read slept. Consume a racing notification here.
+				 * data_proc also picks up IRQs arriving after this point.
+				 */
+				rx += atomic_xchg(&hw_priv->bh_rx, 0);
+				if (!rx) {
+					bh_printk(XRADIO_DBG_WARN, "miss interrupt!\n");
+					DBG_INT_ADD(int_miss_cnt);
+					rx = 1;
+				}
 				goto data_proc;
 			} else {
 				++sdio_reg_cnt5;
@@ -1450,8 +1473,14 @@ static int xradio_bh(void *arg)
 				hw_priv->device_can_sleep = true;
 			}
 
-			/* bh thread go to suspend. */
-			atomic_set(&hw_priv->bh_suspend, XRADIO_BH_SUSPENDED);
+			/* The host may have timed out while the SDIO call slept. */
+			if (atomic_cmpxchg(&hw_priv->bh_suspend, XRADIO_BH_SUSPEND,
+					   XRADIO_BH_SUSPENDED) != XRADIO_BH_SUSPEND) {
+				atomic_inc(&hw_priv->bh_rx);
+				if (tx)
+					atomic_inc(&hw_priv->bh_tx);
+				continue;
+			}
 			wake_up(&hw_priv->bh_evt_wq);
 #ifdef BH_USE_SEMAPHORE
 			do {
@@ -1483,6 +1512,10 @@ static int xradio_bh(void *arg)
 			}
 			bh_printk(XRADIO_DBG_NIY, "Host resume.\n");
 			atomic_set(&hw_priv->bh_suspend, XRADIO_BH_RESUMED);
+#ifdef BH_PROC_THREAD
+			/* Queued RX only wakes proc on its first packet. */
+			wake_up(&hw_priv->proc.proc_wq);
+#endif
 			wake_up(&hw_priv->bh_evt_wq);
 			atomic_add(1, &hw_priv->bh_rx);
 			continue;

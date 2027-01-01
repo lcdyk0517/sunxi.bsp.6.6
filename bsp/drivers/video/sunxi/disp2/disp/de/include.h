@@ -924,6 +924,12 @@ struct disp_panel_para {
 	struct disp_panel_convert_info convert_info;
 };
 
+static inline bool disp_is_ceres_b7_720(const struct disp_panel_para *panel)
+{
+	return IS_ENABLED(CONFIG_LCD_SUPPORT_CERES_B7_720) &&
+	       !strcmp(panel->lcd_driver_name, "ceres_b7_720");
+}
+
 struct disp_panel_para_mapping {
 	enum disp_tv_mode tv_mode;
 	struct disp_panel_para panel_info;

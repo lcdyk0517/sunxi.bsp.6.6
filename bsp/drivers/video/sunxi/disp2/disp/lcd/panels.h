@@ -210,6 +210,9 @@ extern struct __lcd_panel ILI9881T_INCELL_800X1280_mipi_panel;
 #endif
 extern struct __lcd_panel SQ101D_Q5DI404_84H501_mipi_panel;
 extern struct __lcd_panel super_lcd_panel;
+#if IS_ENABLED(CONFIG_LCD_SUPPORT_CERES_B7_720)
+extern struct __lcd_panel ceres_b7_720_panel;
+#endif
 #if IS_ENABLED(CONFIG_LCD_SUPPORT_RGP35_NV3051)
 extern struct __lcd_panel rgp35_nv3051_panel;
 extern struct __lcd_panel jd9168_panel;

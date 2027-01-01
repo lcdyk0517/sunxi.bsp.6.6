@@ -285,6 +285,13 @@ config LCD_SUPPORT_GM7321C
 	help
 		if you want to support LCD_SUPPORT_GM7321C panel for display driver, select it.
 
+config LCD_SUPPORT_CERES_B7_720
+	bool "Ceres B7 720x720 MIPI-DSI panel"
+	default n
+	help
+	  Support the square four-lane panel fitted to the Ceres B7 handheld.
+	  Select ceres_b7_720 in the lcd_driver_name device tree property.
+
 config LCD_SUPPORT_RGP35_NV3051
 	bool "LCD support Powkiddy V20 RGP35_NV3051 640x480 MIPI-DSI panel"
 	default n

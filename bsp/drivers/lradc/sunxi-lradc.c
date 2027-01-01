@@ -491,9 +491,8 @@ static int sunxi_lradc_resource_get(struct sunxi_lradc *chip)
 	chip->hw_data = (struct sunxi_lradc_hw_data *)match->data;
 
 	chip->key_debounce = of_property_read_bool(chip->np, "key_debounce");
-	if (!chip->key_debounce)
-		dev_warn(chip->dev, "get key_debounce failed, please check whether to enable key debounce\n");
-	else {
+	/* A missing boolean selects the normal midpoint voltage map. */
+	if (chip->key_debounce) {
 		err = of_property_read_u32(chip->np, "debounce_value", &debounce_value);
 		if (err) {
 			dev_err(chip->dev, "get debounce_value failed\n");

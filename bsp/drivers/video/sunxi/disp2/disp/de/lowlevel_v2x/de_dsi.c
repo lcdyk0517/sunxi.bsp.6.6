@@ -750,6 +750,9 @@ __s32 dsi_dphy_open(__u32 sel, struct disp_panel_para *panel)
 
 #if IS_ENABLED(CONFIG_ARCH_SUN50IW10)
 	ic_ver = sunxi_get_soc_ver();
+	/* The B7 BSP uses only the A133 silicon revision, without the SoC ID. */
+	if (disp_is_ceres_b7_720(panel))
+		ic_ver &= 0x7;
 	if (ic_ver > 0)
 		dphy_dev[sel]->dphy_ana1.dwval |= 0x00000020;
 	else
@@ -944,7 +947,9 @@ static s32 dsi_basic_cfg(u32 sel, struct disp_panel_para *panel)
 		    dsi_start_delay;
 		dsi_dev[sel]->dsi_basic_ctl1.bits.video_precision_mode_align =
 		    1;
-		dsi_dev[sel]->dsi_basic_ctl1.bits.video_frame_start = 1;
+		/* Match BASIC_CTL1 on the B7 four-lane video panel. */
+		dsi_dev[sel]->dsi_basic_ctl1.bits.video_frame_start =
+			!disp_is_ceres_b7_720(panel);
 		dsi_dev[sel]->dsi_trans_start.bits.trans_start_set = 10;
 		dsi_dev[sel]->dsi_trans_zero.bits.hs_zero_reduce_set = 0;
 		dsi_dev[sel]->dsi_basic_ctl1.bits.dsi_mode = 1;

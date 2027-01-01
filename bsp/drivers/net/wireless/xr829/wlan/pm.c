@@ -491,10 +491,10 @@ int xradio_wow_suspend(struct ieee80211_hw *hw,
 #endif
 	suspend_lock_state = atomic_cmpxchg(&hw_priv->suspend_lock_state,
 									XRADIO_SUSPEND_LOCK_IDEL, XRADIO_SUSPEND_LOCK_SUSPEND);
-	if (suspend_lock_state == XRADIO_SUSPEND_LOCK_OTHERS) {
+	if (suspend_lock_state != XRADIO_SUSPEND_LOCK_IDEL) {
 		pm_printk(XRADIO_DBG_WARN, "Don't suspend "
 			   "because others are waiting for lock.\n");
-		goto revertm1;
+		return -EBUSY;
 	}
 
 	/* Make sure there is no configuration requests in progress. */
@@ -568,15 +568,9 @@ int xradio_wow_suspend(struct ieee80211_hw *hw,
 
 		ret = __xradio_wow_suspend(priv, wowlan);
 		if (ret) {
-			for (; i >= 0; i--) {
-				if (!hw_priv->vif_list[i])
-					continue;
-				priv = (struct xradio_vif *)hw_priv->vif_list[i]->drv_priv;
-				__xradio_wow_resume(priv);
-			}
 			pm_printk(XRADIO_DBG_WARN, "Don't suspend "
 				   "because of __xradio_wow_suspend failed!\n");
-			goto revert3;
+			goto revert4;
 		}
 	}
 
@@ -615,6 +609,9 @@ revert4:
 		if (!priv)
 #endif
 			continue;
+		/* Only restore interfaces that have recorded their state. */
+		if (!priv->pm_state_vif.suspend_state)
+			continue;
 		ret = __xradio_wow_resume(priv);
 		if (ret) {
 			pm_printk(XRADIO_DBG_ERROR,
@@ -631,6 +628,9 @@ revert1:
 revert0:
 	up(&hw_priv->conf_lock);
 revertm1:
+	/* mac80211 does not call resume when our suspend failed. */
+	atomic_cmpxchg(&hw_priv->suspend_lock_state, XRADIO_SUSPEND_LOCK_SUSPEND,
+		       XRADIO_SUSPEND_LOCK_IDEL);
 	return -EBUSY;
 }
 
@@ -640,7 +640,6 @@ static int __xradio_wow_suspend(struct xradio_vif *priv,
 	struct xradio_common *hw_priv = xrwl_vifpriv_to_hwpriv(priv);
 	struct xradio_pm_state_vif *pm_state_vif = &priv->pm_state_vif;
 	struct xradio_suspend_state *state;
-	int ret;
 #ifdef MCAST_FWDING
 	struct wsm_forwarding_offload fwdoffload = {
 		.fwenable = 0x1,
@@ -653,7 +652,15 @@ static int __xradio_wow_suspend(struct xradio_vif *priv,
 	if (work_pending(&priv->join_work)) {
 		pm_printk(XRADIO_DBG_WARN, "%s:Do not suspend "
 			   "when join work is scheduled\n", __func__);
-		goto revert1;
+		return -EBUSY;
+	}
+
+	/* Allocate state */
+	state = xr_kzalloc(sizeof(struct xradio_suspend_state), false);
+	if (!state) {
+		pm_printk(XRADIO_DBG_WARN, "%s:Do not suspend "
+			   "alloc xradio_suspend_state failed.\n", __func__);
+		return -EBUSY;
 	}
 
 	/* Set UDP filter */
@@ -691,13 +698,6 @@ static int __xradio_wow_suspend(struct xradio_vif *priv,
 		WARN_ON(wsm_set_forwarding_offlad(hw_priv, &fwdoffload, priv->if_id));
 #endif
 
-	/* Allocate state */
-	state = xr_kzalloc(sizeof(struct xradio_suspend_state), false);
-	if (!state) {
-		pm_printk(XRADIO_DBG_WARN, "%s:Do not suspend "
-			   "alloc xradio_suspend_state failed.\n", __func__);
-		goto revert2;
-	}
 	/* Store delayed work states. */
 	state->bss_loss_tmo        = xradio_suspend_work(&priv->bss_loss_work);
 	state->connection_loss_tmo = xradio_suspend_work(&priv->connection_loss_work);
@@ -721,60 +721,15 @@ static int __xradio_wow_suspend(struct xradio_vif *priv,
 	}
 #endif
 
-	ret = timer_pending(&priv->mcast_timeout);
-	if (ret) {
-		pm_printk(XRADIO_DBG_WARN, "%s:Do not suspend "
-			   "mcast timeout timer_pending failed.\n", __func__);
-		goto revert3;
-	}
-
-	/* Store suspend state */
+	/* A late refusal also needs to undo beacon skipping and filters.
+	 * Let the caller unwind this interface along with earlier ones.
+	 */
 	pm_state_vif->suspend_state = state;
-
-	return 0;
-
-revert3:
-	xradio_resume_work(hw_priv, &priv->bss_loss_work, state->bss_loss_tmo);
-	xradio_resume_work(hw_priv, &priv->connection_loss_work,
-			   state->connection_loss_tmo);
-	xradio_resume_work(hw_priv, &priv->join_timeout, state->join_tmo);
-	xradio_resume_work(hw_priv, &priv->link_id_gc_work, state->link_id_gc);
-	kfree(state);
-
-revert2:
-	wsm_set_udp_port_filter(hw_priv, &xradio_udp_port_filter_off,
-				priv->if_id);
-	wsm_set_ether_type_filter(hw_priv, &xradio_ether_type_filter_off,
-				  priv->if_id);
-    wsm_set_host_sleep(hw_priv, 0, priv->if_id);
-
-	if (priv->join_status == XRADIO_JOIN_STATUS_AP)
-		WARN_ON(wsm_set_keepalive_filter(priv, false));
-
-#ifdef XRADIO_SUSPEND_RESUME_FILTER_ENABLE
-	/* Set Multicast Address Filter */
-	if (priv->multicast_filter.numOfAddresses) {
-		priv->multicast_filter.enable = 0;
-		wsm_set_multicast_filter(hw_priv, &priv->multicast_filter,
-					 priv->if_id);
+	if (timer_pending(&priv->mcast_timeout)) {
+		pm_printk(XRADIO_DBG_WARN, "%s: multicast timer pending\n", __func__);
+		return -EBUSY;
 	}
-
-	/* Set Enable Broadcast Address Filter */
-	priv->broadcast_filter.action_mode = 0;
-	if (priv->join_status == XRADIO_JOIN_STATUS_AP)
-		priv->broadcast_filter.address_mode = 0;
-	xradio_set_macaddrfilter(hw_priv, priv, (u8 *)&priv->broadcast_filter);
-#endif
-
-#ifdef MCAST_FWDING
-	fwdoffload.flags = 0x0;
-	if (priv->join_status == XRADIO_JOIN_STATUS_AP)
-		WARN_ON(wsm_set_forwarding_offlad(hw_priv, &fwdoffload, priv->if_id));
-#endif
-
-revert1:
-	/* up(&hw_priv->conf_lock); */
-	return -EBUSY;
+	return 0;
 }
 
 int xradio_wow_resume(struct ieee80211_hw *hw)
@@ -782,7 +737,7 @@ int xradio_wow_resume(struct ieee80211_hw *hw)
 
 	struct xradio_common *hw_priv = hw->priv;
 	struct xradio_vif *priv;
-	int i, ret = 0;
+	int i, bh_ret, ret = 0;
 
 	pm_printk(XRADIO_DBG_NIY, "%s, Sleeptime=%dms\n", __func__,
 			  xradio_realtime_interval(&suspend_time, &resume_time));
@@ -818,8 +773,11 @@ int xradio_wow_resume(struct ieee80211_hw *hw)
 
 	up(&hw_priv->scan.lock);
 
-	/* Resume BH thread */
-	WARN_ON(xradio_bh_resume(hw_priv));
+	/* Always unwind WoW state and locks before requesting reconfiguration. */
+	bh_ret = xradio_bh_resume(hw_priv);
+	if (bh_ret)
+		pm_printk(XRADIO_DBG_ERROR, "%s: BH resume failed (%d)\n",
+			  __func__, bh_ret);
 
 	xradio_for_each_vif(hw_priv, priv, i) {
 #ifdef P2P_MULTIVIF
@@ -844,7 +802,7 @@ int xradio_wow_resume(struct ieee80211_hw *hw)
 	/* Unlock configuration mutex */
 	up(&hw_priv->wsm_oper_lock);
 	up(&hw_priv->conf_lock);
-	return 0;
+	return (bh_ret || ret) ? 1 : 0;
 }
 
 static int __xradio_wow_resume(struct xradio_vif *priv)

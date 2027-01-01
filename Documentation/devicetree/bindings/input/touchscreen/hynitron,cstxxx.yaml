@@ -15,11 +15,21 @@ maintainers:
 
 allOf:
   - $ref: touchscreen.yaml#
+  - if:
+      properties:
+        compatible:
+          const: hynitron,cst66xx
+    then:
+      required:
+        - vdd-supply
+        - touchscreen-size-x
+        - touchscreen-size-y
 
 properties:
   compatible:
     enum:
       - hynitron,cst340
+      - hynitron,cst66xx
 
   reg:
     maxItems: 1
@@ -29,6 +39,9 @@ properties:
 
   reset-gpios:
     maxItems: 1
+
+  vdd-supply:
+    description: Controller power supply
 
   touchscreen-size-x: true
   touchscreen-size-y: true

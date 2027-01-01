@@ -655,7 +655,9 @@ static __s32 usb_script_parse(struct device_node *np, struct usb_cfg *cfg)
 					KEY_USB_ID_GPIO,
 					&cfg->port.id_name);
 	if (ret) {
-		DMSG_INFO("get id is fail, %d\n", ret);
+		/* A fixed peripheral connector has no USB ID pin. */
+		if (cfg->port.port_type != USB_PORT_TYPE_DEVICE)
+			DMSG_INFO("get id is fail, %d\n", ret);
 		cfg->port.id.valid = 0;
 	} else {
 		if (strncmp(cfg->port.id_name, "axp_ctrl", 8) == 0) {

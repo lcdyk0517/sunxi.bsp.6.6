@@ -450,6 +450,16 @@ config TOUCHSCREEN_HYNITRON_CSTXXX
 	  To compile this driver as a module, choose M here: the
 	  module will be called hynitron-cstxxx.
 
+config TOUCHSCREEN_HYNITRON_CST66XX
+	tristate "Hynitron CST66xx I2C touchscreen"
+	depends on I2C && GPIOLIB
+	help
+	  Say Y here for a Hynitron CST66xx capacitive touchscreen.
+	  This driver uses the controller's installed firmware.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called hynitron_cst66xx.
+
 config TOUCHSCREEN_ILI210X
 	tristate "Ilitek ILI210X based touchscreen"
 	depends on I2C

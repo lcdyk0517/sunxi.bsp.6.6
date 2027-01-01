@@ -242,10 +242,10 @@ s32 disp_device_attached_and_enable(int disp_mgr, int disp_dev,
 			platform_fb_adjust_output_size(mgr->disp, config->type, config->mode);
 #endif
 			ret = mgr->device->enable(mgr->device);
-			DE_WARN("attached %s, mgr%d<-->dev%d\n",
-				(ret == 0) ? "ok" : "fail",
-				disp_mgr, disp_dev);
-			DE_WARN("type:%d,mode:%d,fmt:%s,bits:%s,eotf:%d,cs:%d dvi_hdmi:%d, range:%d scan:%d ratio:%d\n",
+			if (ret)
+				DE_WARN("attach mgr%d to dev%d failed (%d)\n",
+					disp_mgr, disp_dev, ret);
+			pr_debug("disp: type:%d,mode:%d,fmt:%s,bits:%s,eotf:%d,cs:%d dvi_hdmi:%d, range:%d scan:%d ratio:%d\n",
 				config->type,
 				config->mode,
 				(config->format < 4) ?

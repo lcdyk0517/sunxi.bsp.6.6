@@ -205,7 +205,6 @@ int disp_sys_script_get_item(char *main_name, char *sub_name, int value[],
 	u32 len = 0;
 	struct device_node *node;
 	int ret = 0;
-	int flags = 0;
 
 	len = sprintf(compat, "allwinner,sunxi-%s", main_name);
 	if (len > 32)
@@ -727,7 +726,6 @@ int pwm_backlight_probe(struct device *dev, struct disp_device *disp_port,
 		return 0;
 
 	pb->pwm_name = backlight_name;
-	list_add_tail(&pb->list, &pwm_list);
 /*
 	if (!pb->enable_gpio && gpio_is_valid(gpio_info->gpio)) {
 		pb->enable_gpio = gpio_to_desc(gpio_info->gpio);
@@ -741,12 +739,18 @@ int pwm_backlight_probe(struct device *dev, struct disp_device *disp_port,
 	props.type = BACKLIGHT_RAW;
 	props.max_brightness = 255;
 
-	DE_WARN("register device, name is: %s\n", backlight_name);
+	props.brightness = disp_port->get_bright(disp_port);
 	bl = devm_backlight_device_register(dev, backlight_name, dev, pb,
 			&pwm_backlight_ops, &props);
+	if (IS_ERR(bl))
+		return dev_err_probe(dev, PTR_ERR(bl), "cannot register backlight %s\n",
+				     backlight_name);
 
-	bl->props.brightness = disp_port->get_bright(disp_port);
-	backlight_update_status(bl);
+	list_add_tail(&pb->list, &pwm_list);
+	/* LCD probe precedes manager attachment. PWM already has the initial
+	 * duty cycle, and disp_lcd_enable() applies brightness after attach. */
+	if (disp_port->manager)
+		backlight_update_status(bl);
 
 	return 0;
 }
