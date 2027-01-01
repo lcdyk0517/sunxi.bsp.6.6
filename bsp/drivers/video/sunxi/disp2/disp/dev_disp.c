@@ -3509,9 +3509,10 @@ static void a133_boot_logo(struct device *dev, const struct a133_panel *panel)
 	/* U-Boot has already drawn in native, unrotated panel coordinates. */
 	if (width != panel->x || height != panel->y)
 		return;
-	len = (size_t)width * height * 4;
+	/* bootGUI owns whole pages, including the tail of square frames. */
+	len = PAGE_ALIGN((size_t)width * height * 4);
 	if (bpp != 32 || stride != width * 4 || !base || !PAGE_ALIGNED(base) ||
-	    !PAGE_ALIGNED(len) || base > U32_MAX - len + 1)
+	    !len || base > U32_MAX - len + 1)
 		return;
 
 	count = fdt_num_mem_rsv(initial_boot_params);
