@@ -405,6 +405,9 @@ static u16 sun6i_dsi_get_drq_edge1(struct sun6i_dsi *dsi,
 	unsigned int hbp = mode->htotal - mode->hsync_end;
 	u16 edge1;
 
+	if (of_property_read_bool(dsi->dev->of_node, "allwinner,dsi-legacy-burst-timing"))
+		hbp += mode->hsync_end - mode->hsync_start;
+
 	edge1 = SUN6I_DSI_SYNC_POINT;
 	edge1 += (mode->hdisplay + hbp + 20) * Bpp / device->lanes;
 
@@ -713,6 +716,13 @@ static int sun6i_dsi_start(struct sun6i_dsi *dsi,
 	return 0;
 }
 
+static void sun6i_dsi_release_boot_clks(void *data)
+{
+	struct sun6i_dsi *dsi = data;
+
+	clk_bulk_disable_unprepare(dsi->boot_clk_count, dsi->boot_clks);
+}
+
 static void sun6i_dsi_encoder_enable(struct drm_encoder *encoder)
 {
 	struct drm_display_mode *mode = &encoder->crtc->state->adjusted_mode;
@@ -729,8 +739,22 @@ static void sun6i_dsi_encoder_enable(struct drm_encoder *encoder)
 	if (err)
 		dev_warn(dsi->dev, "failed to enable VCC-DSI supply: %d\n", err);
 
+	if (of_property_read_bool(dsi->dev->of_node, "allwinner,dsi-legacy-burst-timing"))
+		clk_prepare_enable(dsi->bus_clk);
 	reset_control_deassert(dsi->reset);
 	clk_prepare_enable(dsi->mod_clk);
+
+	if (dsi->boot_display) {
+		if ((device->mode_flags & MIPI_DSI_MODE_VIDEO_BURST) &&
+		    of_property_read_bool(device->dev.of_node, "darsos,handoff-vfront-porch")) {
+			/* Only shorten vertical blanking. Preserve firmware burst and LP timings. */
+			regmap_update_bits(dsi->regs, SUN6I_DSI_BASIC_SIZE1_REG,
+					   SUN6I_DSI_BASIC_SIZE1_VT(0xfff),
+					   SUN6I_DSI_BASIC_SIZE1_VT(mode->vtotal));
+			dev_info(dsi->dev, "handoff vtotal %d\n", mode->vtotal);
+		}
+		goto claim_phy;
+	}
 
 	/*
 	 * Enable the DSI block.
@@ -759,6 +783,7 @@ static void sun6i_dsi_encoder_enable(struct drm_encoder *encoder)
 	sun6i_dsi_setup_format(dsi, mode);
 	sun6i_dsi_setup_timings(dsi, mode);
 
+claim_phy:
 	phy_init(dsi->dphy);
 
 	phy_mipi_dphy_get_default_config(mode->clock * 1000,
@@ -787,6 +812,13 @@ static void sun6i_dsi_encoder_enable(struct drm_encoder *encoder)
 	if (dsi->panel)
 		drm_panel_enable(dsi->panel);
 
+	if (dsi->boot_display) {
+		dsi->boot_display = false;
+		devm_release_action(dsi->dev, sun6i_dsi_release_boot_clks, dsi);
+		dev_info(dsi->dev, "retained boot DSI stream for first modeset\n");
+		return;
+	}
+
 	sun6i_dsi_start(dsi, DSI_START_HSC);
 
 	udelay(1000);
@@ -809,6 +841,8 @@ static void sun6i_dsi_encoder_disable(struct drm_encoder *encoder)
 	phy_exit(dsi->dphy);
 
 	clk_disable_unprepare(dsi->mod_clk);
+	if (of_property_read_bool(dsi->dev->of_node, "allwinner,dsi-legacy-burst-timing"))
+		clk_disable_unprepare(dsi->bus_clk);
 	reset_control_assert(dsi->reset);
 	regulator_disable(dsi->regulator);
 }
@@ -1116,6 +1150,7 @@ static int sun6i_dsi_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	dev_set_drvdata(dev, dsi);
 	dsi->dev = dev;
+	dsi->boot_display = of_property_read_bool(dev->of_node, "darsos,boot-display-active");
 	dsi->host.ops = &sun6i_dsi_host_ops;
 	dsi->host.dev = dev;
 	dsi->variant = variant;
@@ -1173,6 +1208,22 @@ static int sun6i_dsi_probe(struct platform_device *pdev)
 		dev_err(dev, "Couldn't get the MIPI D-PHY\n");
 		ret = PTR_ERR(dsi->dphy);
 		goto err_unprotect_clk;
+	}
+
+	/* Hold the bootloader stream across clk_disable_unused until KMS
+	 * has acquired its own clock references at the first modeset.
+	 */
+	if (dsi->boot_display) {
+		ret = devm_clk_bulk_get_all(dev, &dsi->boot_clks);
+		if (ret < 0)
+			goto err_unprotect_clk;
+		dsi->boot_clk_count = ret;
+		ret = clk_bulk_prepare_enable(dsi->boot_clk_count, dsi->boot_clks);
+		if (ret)
+			goto err_unprotect_clk;
+		ret = devm_add_action_or_reset(dev, sun6i_dsi_release_boot_clks, dsi);
+		if (ret)
+			goto err_unprotect_clk;
 	}
 
 	ret = mipi_dsi_host_register(&dsi->host);

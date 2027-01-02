@@ -6,6 +6,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/of.h>
 #include <linux/component.h>
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
@@ -57,7 +58,10 @@ static int sun6i_drc_bind(struct device *dev, struct device *master,
 		goto err_disable_bus_clk;
 	}
 
-	ret = clk_set_rate_exclusive(drc->mod_clk, 300000000);
+	if (of_property_read_bool(dev->of_node, "darsos,boot-display-active"))
+		ret = clk_rate_exclusive_get(drc->mod_clk);
+	else
+		ret = clk_set_rate_exclusive(drc->mod_clk, 300000000);
 	if (ret) {
 		dev_err(dev, "Couldn't set the module clock frequency\n");
 		goto err_disable_bus_clk;

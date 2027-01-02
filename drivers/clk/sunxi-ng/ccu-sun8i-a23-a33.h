@@ -43,11 +43,9 @@
 
 /* The first part of the mod clocks is exported */
 
-#define CLK_DRAM		79
 
 /* Some more module clocks are exported */
 
-#define CLK_MBUS		95
 
 /* And the last module clocks are exported */
 

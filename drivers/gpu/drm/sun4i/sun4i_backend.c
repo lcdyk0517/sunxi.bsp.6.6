@@ -783,6 +783,7 @@ static int sun4i_backend_bind(struct device *dev, struct device *master,
 	struct sun4i_drv *drv = drm->dev_private;
 	struct sun4i_backend *backend;
 	const struct sun4i_backend_quirks *quirks;
+	bool handoff = of_property_read_bool(dev->of_node, "darsos,boot-display-active");
 	void __iomem *regs;
 	int i, ret;
 
@@ -846,7 +847,10 @@ static int sun4i_backend_bind(struct device *dev, struct device *master,
 		goto err_disable_bus_clk;
 	}
 
-	ret = clk_set_rate_exclusive(backend->mod_clk, 300000000);
+	if (handoff)
+		ret = clk_rate_exclusive_get(backend->mod_clk);
+	else
+		ret = clk_set_rate_exclusive(backend->mod_clk, 300000000);
 	if (ret) {
 		dev_err(dev, "Couldn't set the module clock frequency\n");
 		goto err_disable_bus_clk;
@@ -888,17 +892,23 @@ static int sun4i_backend_bind(struct device *dev, struct device *master,
 	 *
 	 * Clear the registers here to have something predictable.
 	 */
-	for (i = 0x800; i < 0x1000; i += 4)
-		regmap_write(backend->engine.regs, i, 0);
+	if (!handoff)
+		for (i = 0x800; i < 0x1000; i += 4)
+			regmap_write(backend->engine.regs, i, 0);
 
 	/* Disable registers autoloading */
 	regmap_write(backend->engine.regs, SUN4I_BACKEND_REGBUFFCTL_REG,
 		     SUN4I_BACKEND_REGBUFFCTL_AUTOLOAD_DIS);
 
-	/* Enable the backend */
-	regmap_write(backend->engine.regs, SUN4I_BACKEND_MODCTL_REG,
-		     SUN4I_BACKEND_MODCTL_DEBE_EN |
-		     SUN4I_BACKEND_MODCTL_START_CTL);
+	/* Keep layer 0 scanning the reserved splash until DRM commits. */
+	if (handoff)
+		regmap_set_bits(backend->engine.regs, SUN4I_BACKEND_MODCTL_REG,
+				SUN4I_BACKEND_MODCTL_DEBE_EN |
+				SUN4I_BACKEND_MODCTL_START_CTL);
+	else
+		regmap_write(backend->engine.regs, SUN4I_BACKEND_MODCTL_REG,
+			     SUN4I_BACKEND_MODCTL_DEBE_EN |
+			     SUN4I_BACKEND_MODCTL_START_CTL);
 
 	/* Set output selection if needed */
 	quirks = of_device_get_match_data(dev);

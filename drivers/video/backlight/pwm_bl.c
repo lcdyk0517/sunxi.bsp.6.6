@@ -517,7 +517,12 @@ static int pwm_backlight_probe(struct platform_device *pdev)
 	dev_dbg(&pdev->dev, "got pwm for backlight\n");
 
 	/* Sync up PWM state. */
-	pwm_init_state(pb->pwm, &state);
+	/* pwm_init_state() would briefly drive the active splash at 0%. */
+	if (of_property_read_bool(pdev->dev.of_node, "darsos,boot-display-active") &&
+	    pwm_is_enabled(pb->pwm))
+		pwm_get_state(pb->pwm, &state);
+	else
+		pwm_init_state(pb->pwm, &state);
 
 	/*
 	 * The DT case will set the pwm_period_ns field to 0 and store the

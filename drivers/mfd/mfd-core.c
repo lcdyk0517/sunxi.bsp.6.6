@@ -147,6 +147,7 @@ static int mfd_add_device(struct device *parent, int id,
 	struct device_node *np = NULL;
 	struct mfd_of_node_entry *of_entry, *tmp;
 	bool disabled = false;
+	bool keep_dma_defaults;
 	int ret = -ENOMEM;
 	int platform_id;
 	int r;
@@ -170,9 +171,13 @@ static int mfd_add_device(struct device *parent, int id,
 
 	pdev->dev.parent = parent;
 	pdev->dev.type = &mfd_dev_type;
-	pdev->dev.dma_mask = parent->dma_mask;
+	/* Keep the platform defaults on non-DMA buses such as RSB. */
+	keep_dma_defaults = device_property_read_bool(parent, "darsos,keep-child-dma-defaults");
+	if (parent->dma_mask || !keep_dma_defaults)
+		pdev->dev.dma_mask = parent->dma_mask;
 	pdev->dev.dma_parms = parent->dma_parms;
-	pdev->dev.coherent_dma_mask = parent->coherent_dma_mask;
+	if (parent->coherent_dma_mask || !keep_dma_defaults)
+		pdev->dev.coherent_dma_mask = parent->coherent_dma_mask;
 
 	ret = regulator_bulk_register_supply_alias(
 			&pdev->dev, cell->parent_supplies,

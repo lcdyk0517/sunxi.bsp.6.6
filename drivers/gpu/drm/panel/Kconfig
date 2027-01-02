@@ -95,6 +95,10 @@ config DRM_PANEL_LVDS
 	  handling of power supplies or control signals. It implements automatic
 	  backlight handling if the panel is attached to a backlight controller.
 
+config DRM_PANEL_SQUARE720
+	tristate "Square 720 RGB888 MIPI DSI panel"
+	depends on DRM_SUN4I && OF && DRM_MIPI_DSI && BACKLIGHT_CLASS_DEVICE
+
 config DRM_PANEL_SIMPLE
 	tristate "support for simple panels (other than eDP ones)"
 	depends on OF

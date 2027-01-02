@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "sun8i-a33-square720.dts"
+
+&mbus_dfs {
+	allwinner,dfs-min-hz = <240000000>;
+	allwinner,dfs-boot-hz = <300000000>;
+};

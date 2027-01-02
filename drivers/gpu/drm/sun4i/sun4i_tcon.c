@@ -107,7 +107,11 @@ static void sun4i_tcon_channel_set_status(struct sun4i_tcon *tcon, int channel,
 	}
 
 	if (enabled) {
-		clk_prepare_enable(clk);
+		/* Transfer the firmware scanout reference to the first CRTC. */
+		if (!channel && tcon->boot_dclk_held)
+			tcon->boot_dclk_held = false;
+		else
+			clk_prepare_enable(clk);
 		clk_rate_exclusive_get(clk);
 	} else {
 		clk_rate_exclusive_put(clk);
@@ -221,6 +225,10 @@ void sun4i_tcon_set_status(struct sun4i_tcon *tcon,
 		sun4i_tcon_lvds_set_status(tcon, encoder, true);
 
 	sun4i_tcon_channel_set_status(tcon, channel, enabled);
+	if (encoder->encoder_type == DRM_MODE_ENCODER_DSI &&
+	    of_property_read_bool(tcon->dev->of_node, "allwinner,dsi-legacy-burst-timing"))
+		regmap_update_bits(tcon->regs, SUN4I_TCON0_DCLK_REG,
+				   GENMASK(30, 28), enabled ? GENMASK(30, 28) : 0);
 }
 
 void sun4i_tcon_enable_vblank(struct sun4i_tcon *tcon, bool enable)
@@ -352,6 +360,9 @@ static void sun4i_tcon0_mode_set_cpu(struct sun4i_tcon *tcon,
 	struct mipi_dsi_device *device = dsi->device;
 	u8 bpp = mipi_dsi_pixel_format_to_bpp(device->format);
 	u8 lanes = device->lanes;
+	bool legacy = of_property_read_bool(tcon->dev->of_node,
+					    "allwinner,dsi-legacy-burst-timing") &&
+		      (device->mode_flags & MIPI_DSI_MODE_VIDEO_BURST);
 	u32 block_space, start_delay;
 	u32 tcon_div;
 
@@ -360,6 +371,49 @@ static void sun4i_tcon0_mode_set_cpu(struct sun4i_tcon *tcon,
 	 */
 	tcon->dclk_min_div = SUN6I_DSI_TCON_DIV;
 	tcon->dclk_max_div = SUN6I_DSI_TCON_DIV;
+	if (tcon->boot_display) {
+		struct clk *src = clk_get_parent(clk_get_parent(tcon->dclk));
+		unsigned long target;
+		u32 rate;
+		unsigned int gate, irq;
+
+		regmap_read(tcon->regs, SUN4I_TCON0_DCLK_REG, &gate);
+		regmap_read(tcon->regs, SUN4I_TCON_GINT0_REG, &irq);
+		dev_dbg(tcon->dev, "pre-KMS pixel clock %08x irq %08x held %d\n",
+			 gate, irq, tcon->boot_dclk_held);
+		tcon->boot_display = false;
+		if (src && !of_property_read_u32(device->dev.of_node, "darsos,handoff-clock-hz", &rate) &&
+		    DIV_ROUND_CLOSEST(rate, 1000) == mode->crtc_clock &&
+		    !check_mul_overflow((unsigned long)rate, (unsigned long)(bpp / lanes), &target) &&
+		    clk_round_rate(src, target) == target) {
+			int err;
+			u32 done = SUN4I_TCON_GINT0_TCON0_TRI_FINISH_INT;
+
+			/* Discard a stale firmware completion before waiting for
+			 * the end of a fresh frame. Never stall the first modeset.
+			 */
+			if (legacy && tcon->boot_dclk_held &&
+			    !(irq & SUN4I_TCON_GINT0_TCON0_TRI_FINISH_ENABLE)) {
+				err = regmap_update_bits(tcon->regs, SUN4I_TCON_GINT0_REG,
+							 done, 0);
+				if (!err)
+					err = regmap_read_poll_timeout(tcon->regs,
+						SUN4I_TCON_GINT0_REG, irq,
+						irq & done, 25, 30000);
+				if (err) {
+					dev_warn(tcon->dev, "no fresh frame, keeping boot clock: %d\n", err);
+					return;
+				}
+			}
+			err = clk_set_rate(src, target);
+			dev_info(tcon->dev, "handoff retune %lu result %d dclk %lu\n",
+				 target, err, clk_get_rate(tcon->dclk));
+			return;
+		}
+		if (clk_get_rate(tcon->dclk) == mode->crtc_clock * 1000 * (bpp / lanes) /
+		    SUN6I_DSI_TCON_DIV)
+			return;
+	}
 	clk_set_rate(tcon->dclk, mode->crtc_clock * 1000 * (bpp / lanes)
 						  / SUN6I_DSI_TCON_DIV);
 
@@ -394,6 +448,9 @@ static void sun4i_tcon0_mode_set_cpu(struct sun4i_tcon *tcon,
 	tcon_div &= GENMASK(6, 0);
 	block_space = mode->htotal * bpp / (tcon_div * lanes);
 	block_space -= mode->hdisplay + 40;
+	/* Legacy burst mode uses an unadjusted count, not count - 1. */
+	if (legacy)
+		block_space++;
 
 	regmap_write(tcon->regs, SUN4I_TCON0_CPU_TRI0_REG,
 		     SUN4I_TCON0_CPU_TRI0_BLOCK_SPACE(block_space) |
@@ -405,6 +462,8 @@ static void sun4i_tcon0_mode_set_cpu(struct sun4i_tcon *tcon,
 	start_delay = (mode->crtc_vtotal - mode->crtc_vdisplay - 10 - 1);
 	start_delay = start_delay * mode->crtc_htotal * 149;
 	start_delay = start_delay / (mode->crtc_clock / 1000) / 8;
+	if (legacy)
+		start_delay = 3;
 	regmap_write(tcon->regs, SUN4I_TCON0_CPU_TRI2_REG,
 		     SUN4I_TCON0_CPU_TRI2_TRANS_START_SET(10) |
 		     SUN4I_TCON0_CPU_TRI2_START_DELAY(start_delay));
@@ -414,7 +473,7 @@ static void sun4i_tcon0_mode_set_cpu(struct sun4i_tcon *tcon,
 	 * the display clock * 15, but uses an hardcoded 3000...
 	 */
 	regmap_write(tcon->regs, SUN4I_TCON_SAFE_PERIOD_REG,
-		     SUN4I_TCON_SAFE_PERIOD_NUM(3000) |
+		     SUN4I_TCON_SAFE_PERIOD_NUM(legacy ? mode->clock * 15 / 1000 : 3000) |
 		     SUN4I_TCON_SAFE_PERIOD_MODE(3));
 
 	/* Enable the output on the pins */
@@ -853,6 +912,12 @@ static int sun4i_tcon_init_regmap(struct device *dev,
 		return PTR_ERR(tcon->regs);
 	}
 
+	if (tcon->boot_display) {
+		regmap_write(tcon->regs, SUN4I_TCON_GINT0_REG, 0);
+		regmap_write(tcon->regs, SUN4I_TCON_GINT1_REG, 0);
+		return 0;
+	}
+
 	/* Make sure the TCON is disabled and all IRQs are off */
 	regmap_write(tcon->regs, SUN4I_TCON_GCTL_REG, 0);
 	regmap_write(tcon->regs, SUN4I_TCON_GINT0_REG, 0);
@@ -1130,6 +1195,7 @@ static int sun4i_tcon_bind(struct device *dev, struct device *master,
 	dev_set_drvdata(dev, tcon);
 	tcon->drm = drm;
 	tcon->dev = dev;
+	tcon->boot_display = of_property_read_bool(dev->of_node, "darsos,boot-display-active");
 	tcon->id = engine->id;
 	tcon->quirks = of_device_get_match_data(dev);
 
@@ -1154,7 +1220,8 @@ static int sun4i_tcon_bind(struct device *dev, struct device *master,
 	}
 
 	/* Make sure our TCON is reset */
-	ret = reset_control_reset(tcon->lcd_rst);
+	ret = tcon->boot_display ? reset_control_deassert(tcon->lcd_rst) :
+		reset_control_reset(tcon->lcd_rst);
 	if (ret) {
 		dev_err(dev, "Couldn't deassert our reset line\n");
 		return ret;
@@ -1232,6 +1299,24 @@ static int sun4i_tcon_bind(struct device *dev, struct device *master,
 		}
 	}
 
+	/* The parent clock alone does not keep the TCON pixel gate open
+	 * across clk_disable_unused(). Only inherit an active channel.
+	 */
+	if (tcon->boot_display && tcon->quirks->has_channel_0) {
+		unsigned int dclk;
+
+		ret = regmap_read(tcon->regs, SUN4I_TCON0_DCLK_REG, &dclk);
+		if (ret)
+			goto err_free_dclk;
+		if (dclk & BIT(SUN4I_TCON0_DCLK_GATE_BIT)) {
+			ret = clk_prepare_enable(tcon->dclk);
+			if (ret)
+				goto err_free_dclk;
+			tcon->boot_dclk_held = true;
+			dev_dbg(dev, "holding boot pixel clock %08x\n", dclk);
+		}
+	}
+
 	ret = sun4i_tcon_init_irq(dev, tcon);
 	if (ret) {
 		dev_err(dev, "Couldn't init our TCON interrupts\n");
@@ -1289,6 +1374,8 @@ static int sun4i_tcon_bind(struct device *dev, struct device *master,
 	return 0;
 
 err_free_dclk:
+	if (tcon->boot_dclk_held)
+		clk_disable_unprepare(tcon->dclk);
 	if (tcon->quirks->has_channel_0)
 		sun4i_dclk_free(tcon);
 err_assert_reset:
@@ -1302,6 +1389,8 @@ static void sun4i_tcon_unbind(struct device *dev, struct device *master,
 	struct sun4i_tcon *tcon = dev_get_drvdata(dev);
 
 	list_del(&tcon->list);
+	if (tcon->boot_dclk_held)
+		clk_disable_unprepare(tcon->dclk);
 	if (tcon->quirks->has_channel_0)
 		sun4i_dclk_free(tcon);
 }

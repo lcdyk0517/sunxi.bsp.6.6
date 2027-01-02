@@ -167,7 +167,7 @@ static SUNXI_CCU_NM_WITH_FRAC_GATE_LOCK(pll_de_clk, "pll-de",
 static struct ccu_mult pll_ddr1_clk = {
 	.enable	= BIT(31),
 	.lock	= BIT(28),
-	.mult	= _SUNXI_CCU_MULT_OFFSET_MIN_MAX(8, 6, 0, 12, 0),
+	.mult	= _SUNXI_CCU_MULT_MIN(8, 6, 12),
 	.common	= {
 		.reg		= 0x04c,
 		.hw.init	= CLK_HW_INIT("pll-ddr1", "osc24M",
@@ -460,11 +460,11 @@ static const char * const mbus_parents[] = { "osc24M", "pll-periph-2x",
 static SUNXI_CCU_M_WITH_MUX_GATE(mbus_clk, "mbus", mbus_parents,
 				 0x15c, 0, 3, 24, 2, BIT(31), CLK_IS_CRITICAL);
 
-static const char * const dsi_sclk_parents[] = { "pll-video", "pll-video-2x" };
-static const u8 dsi_sclk_table[] = { 0, 2 };
+static const char * const dsi_sclk_parents[] = { "pll-video", "pll-video-2x", "pll-de" };
+static const u8 dsi_sclk_table[] = { 0, 2, 5 };
 static SUNXI_CCU_M_WITH_MUX_TABLE_GATE(dsi_sclk_clk, "dsi-sclk",
 				       dsi_sclk_parents, dsi_sclk_table,
-				       0x168, 16, 4, 24, 2, BIT(31), 0);
+				       0x168, 16, 4, 24, 3, BIT(31), 0);
 
 static const char * const dsi_dphy_parents[] = { "pll-video", "pll-periph" };
 static const u8 dsi_dphy_table[] = { 0, 2 };

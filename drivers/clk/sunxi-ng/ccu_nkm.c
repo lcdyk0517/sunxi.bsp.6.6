@@ -6,6 +6,7 @@
 
 #include <linux/clk-provider.h>
 #include <linux/io.h>
+#include <linux/math64.h>
 
 #include "ccu_gate.h"
 #include "ccu_nkm.h"
@@ -15,6 +16,13 @@ struct _ccu_nkm {
 	unsigned long	k, min_k, max_k;
 	unsigned long	m, min_m, max_m;
 };
+
+/* A 297 MHz video PLL times 16 exceeds 32 bits before division by 11. */
+static u64 ccu_nkm_rate(unsigned long parent, unsigned long n,
+			unsigned long k, unsigned long m)
+{
+	return div_u64((u64)parent * n * k, m);
+}
 
 static unsigned long ccu_nkm_find_best_with_parent_adj(struct ccu_common *common,
 						       struct clk_hw *parent_hw,
@@ -28,11 +36,20 @@ static unsigned long ccu_nkm_find_best_with_parent_adj(struct ccu_common *common
 	for (_k = nkm->min_k; _k <= nkm->max_k; _k++) {
 		for (_n = nkm->min_n; _n <= nkm->max_n; _n++) {
 			for (_m = nkm->min_m; _m <= nkm->max_m; _m++) {
-				unsigned long tmp_rate;
+				u64 tmp_rate;
+				long rounded;
 
-				tmp_parent = clk_hw_round_rate(parent_hw, rate * _m / (_n * _k));
+				tmp_rate = div_u64((u64)rate * _m, _n * _k);
+				if (tmp_rate > ULONG_MAX)
+					continue;
+				rounded = clk_hw_round_rate(parent_hw, tmp_rate);
+				if (rounded < 0)
+					continue;
+				tmp_parent = rounded;
 
-				tmp_rate = tmp_parent * _n * _k / _m;
+				tmp_rate = ccu_nkm_rate(tmp_parent, _n, _k, _m);
+				if (tmp_rate > ULONG_MAX)
+					continue;
 
 				if (ccu_is_better_rate(common, rate, tmp_rate, best_rate) ||
 				    (tmp_parent == *parent && tmp_rate == best_rate)) {
@@ -65,9 +82,11 @@ static unsigned long ccu_nkm_find_best(unsigned long parent, unsigned long rate,
 	for (_k = nkm->min_k; _k <= nkm->max_k; _k++) {
 		for (_n = nkm->min_n; _n <= nkm->max_n; _n++) {
 			for (_m = nkm->min_m; _m <= nkm->max_m; _m++) {
-				unsigned long tmp_rate;
+				u64 tmp_rate;
 
-				tmp_rate = parent * _n * _k / _m;
+				tmp_rate = ccu_nkm_rate(parent, _n, _k, _m);
+				if (tmp_rate > ULONG_MAX)
+					continue;
 
 				if (ccu_is_better_rate(common, rate, tmp_rate, best_rate)) {
 					best_rate = tmp_rate;
@@ -111,7 +130,8 @@ static unsigned long ccu_nkm_recalc_rate(struct clk_hw *hw,
 					unsigned long parent_rate)
 {
 	struct ccu_nkm *nkm = hw_to_ccu_nkm(hw);
-	unsigned long n, m, k, rate;
+	unsigned long n, m, k;
+	u64 rate;
 	u32 reg;
 
 	reg = readl(nkm->common.base + nkm->common.reg);
@@ -134,12 +154,12 @@ static unsigned long ccu_nkm_recalc_rate(struct clk_hw *hw,
 	if (!m)
 		m++;
 
-	rate = parent_rate * n  * k / m;
+	rate = ccu_nkm_rate(parent_rate, n, k, m);
 
 	if (nkm->common.features & CCU_FEATURE_FIXED_POSTDIV)
-		rate /= nkm->fixed_post_div;
+		rate = div_u64(rate, nkm->fixed_post_div);
 
-	return rate;
+	return min_t(u64, rate, ULONG_MAX);
 }
 
 static unsigned long ccu_nkm_round_rate(struct ccu_mux_internal *mux,

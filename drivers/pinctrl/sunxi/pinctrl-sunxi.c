@@ -854,7 +854,15 @@ static int sunxi_pmx_request(struct pinctrl_dev *pctldev, unsigned offset)
 	}
 
 	snprintf(supply, sizeof(supply), "vcc-p%c", 'a' + bank);
-	reg = regulator_get(pctl->dev, supply);
+	/* A fixed-bias bank can be hardwired without a regulator consumer. */
+	if (!pctl->desc->io_bias_cfg_variant &&
+	    of_property_present(pctl->dev->of_node, "gpio-ranges")) {
+		reg = regulator_get_optional(pctl->dev, supply);
+		if (PTR_ERR_OR_ZERO(reg) == -ENODEV)
+			return 0;
+	} else {
+		reg = regulator_get(pctl->dev, supply);
+	}
 	if (IS_ERR(reg))
 		return dev_err_probe(pctl->dev, PTR_ERR(reg),
 				     "Couldn't get bank P%c regulator\n",
@@ -888,7 +896,7 @@ static int sunxi_pmx_free(struct pinctrl_dev *pctldev, unsigned offset)
 					    PINS_PER_BANK;
 	struct sunxi_pinctrl_regulator *s_reg = &pctl->regulators[bank_offset];
 
-	if (!refcount_dec_and_test(&s_reg->refcount))
+	if (!s_reg->regulator || !refcount_dec_and_test(&s_reg->refcount))
 		return 0;
 
 	regulator_disable(s_reg->regulator);
@@ -915,7 +923,7 @@ static int sunxi_pinctrl_gpio_direction_input(struct gpio_chip *chip,
 	struct sunxi_pinctrl *pctl = gpiochip_get_data(chip);
 
 	return sunxi_pmx_gpio_set_direction(pctl->pctl_dev, NULL,
-					    chip->base + offset, true);
+					    pctl->desc->pin_base + offset, true);
 }
 
 static int sunxi_pinctrl_gpio_get(struct gpio_chip *chip, unsigned offset)
@@ -923,7 +931,7 @@ static int sunxi_pinctrl_gpio_get(struct gpio_chip *chip, unsigned offset)
 	struct sunxi_pinctrl *pctl = gpiochip_get_data(chip);
 	bool set_mux = pctl->desc->irq_read_needs_mux &&
 		gpiochip_line_is_irq(chip, offset);
-	u32 pin = offset + chip->base;
+	u32 pin = offset + pctl->desc->pin_base;
 	u32 reg, shift, mask, val;
 
 	sunxi_data_reg(pctl, offset, &reg, &shift, &mask);
@@ -969,7 +977,7 @@ static int sunxi_pinctrl_gpio_direction_output(struct gpio_chip *chip,
 
 	sunxi_pinctrl_gpio_set(chip, offset, value);
 	return sunxi_pmx_gpio_set_direction(pctl->pctl_dev, NULL,
-					    chip->base + offset, false);
+					    pctl->desc->pin_base + offset, false);
 }
 
 static int sunxi_pinctrl_gpio_of_xlate(struct gpio_chip *gc,
@@ -1007,7 +1015,7 @@ static int sunxi_pinctrl_gpio_to_irq(struct gpio_chip *chip, unsigned offset)
 	irqnum = desc->irqbank * IRQ_PER_BANK + desc->irqnum;
 
 	dev_dbg(chip->parent, "%s: request IRQ for GPIO %d, return %d\n",
-		chip->label, offset + chip->base, irqnum);
+		chip->label, offset + pctl->desc->pin_base, irqnum);
 
 	return irq_find_mapping(pctl->domain, irqnum);
 }
@@ -1586,13 +1594,17 @@ int sunxi_pinctrl_init_with_variant(struct platform_device *pdev,
 			    pctl->desc->pin_base;
 	pctl->chip->label = dev_name(&pdev->dev);
 	pctl->chip->parent = &pdev->dev;
-	pctl->chip->base = pctl->desc->pin_base;
+	/* Firmware pin ranges identify hardware pins without global GPIO numbers. */
+	pctl->chip->base = of_property_present(node, "gpio-ranges") ?
+		-1 : pctl->desc->pin_base;
 
 	ret = gpiochip_add_data(pctl->chip, pctl);
 	if (ret)
 		return ret;
 
-	for (i = 0; i < pctl->desc->npins; i++) {
+	/* gpiolib has already added any explicit OF ranges. */
+	for (i = 0; !of_property_present(node, "gpio-ranges") &&
+	     i < pctl->desc->npins; i++) {
 		const struct sunxi_desc_pin *pin = pctl->desc->pins + i;
 
 		ret = gpiochip_add_pin_range(pctl->chip, dev_name(&pdev->dev),

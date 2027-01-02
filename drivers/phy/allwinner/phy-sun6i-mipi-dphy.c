@@ -185,6 +185,7 @@ struct sun6i_dphy_variant {
 };
 
 struct sun6i_dphy {
+	bool boot_display;
 	struct clk				*bus_clk;
 	struct clk				*mod_clk;
 	struct regmap				*regs;
@@ -203,7 +204,9 @@ static int sun6i_dphy_init(struct phy *phy)
 
 	reset_control_deassert(dphy->reset);
 	clk_prepare_enable(dphy->mod_clk);
-	clk_set_rate_exclusive(dphy->mod_clk, 150000000);
+	clk_set_rate_exclusive(dphy->mod_clk,
+			       of_property_read_bool(phy->dev.of_node, "allwinner,dsi-legacy-burst-timing") ?
+			       297000000 : 150000000);
 
 	return 0;
 }
@@ -494,6 +497,10 @@ static int sun6i_dphy_power_on(struct phy *phy)
 
 	switch (dphy->direction) {
 	case SUN6I_DPHY_DIRECTION_TX:
+		if (dphy->boot_display) {
+			dphy->boot_display = false;
+			return 0;
+		}
 		return sun6i_dphy_tx_power_on(dphy);
 	case SUN6I_DPHY_DIRECTION_RX:
 		return sun6i_dphy_rx_power_on(dphy);
@@ -592,6 +599,7 @@ static int sun6i_dphy_probe(struct platform_device *pdev)
 		return PTR_ERR(dphy->phy);
 	}
 
+	dphy->boot_display = of_property_read_bool(pdev->dev.of_node, "darsos,boot-display-active");
 	dphy->direction = SUN6I_DPHY_DIRECTION_TX;
 
 	ret = of_property_read_string(pdev->dev.of_node, "allwinner,direction",

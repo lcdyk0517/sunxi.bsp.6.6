@@ -104,6 +104,7 @@
 #define CLK_USB_HSIC_12M	77
 #define CLK_USB_OHCI		78
 
+#define CLK_DRAM		79
 #define CLK_DRAM_VE		80
 #define CLK_DRAM_CSI		81
 #define CLK_DRAM_DRC		82
@@ -120,6 +121,7 @@
 #define CLK_AC_DIG_4X		93
 #define CLK_AVS			94
 
+#define CLK_MBUS		95
 #define CLK_DSI_SCLK		96
 #define CLK_DSI_DPHY		97
 #define CLK_DRC			98

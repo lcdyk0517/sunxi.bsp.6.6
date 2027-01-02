@@ -475,6 +475,14 @@ static int sun4i_usb_phy_power_on(struct phy *_phy)
 		return 0;
 	}
 
+	/* Do not source power on stale extcon state or unreadable input. */
+	if (device_property_read_bool(_phy->dev.parent, "darsos,check-otg-vbus") &&
+	    !phy->index && data->dr_mode == USB_DR_MODE_OTG &&
+	    (!data->id_det_gpio || gpiod_get_value_cansleep(data->id_det_gpio) != 0 ||
+	     (sun4i_usb_phy0_have_vbus_det(data) && sun4i_usb_phy0_get_vbus_det(data)))) {
+		dev_warn(&_phy->dev, "USB supply blocked by ID or external VBUS\n");
+		return -EBUSY;
+	}
 	ret = regulator_enable(phy->vbus);
 	if (ret)
 		return ret;
@@ -790,12 +798,9 @@ static int sun4i_usb_phy_probe(struct platform_device *pdev)
 		snprintf(name, sizeof(name), "usb%d_vbus", i);
 		phy->vbus = devm_regulator_get_optional(dev, name);
 		if (IS_ERR(phy->vbus)) {
-			if (PTR_ERR(phy->vbus) == -EPROBE_DEFER) {
-				dev_err(dev,
-					"Couldn't get regulator %s... Deferring probe\n",
-					name);
-				return -EPROBE_DEFER;
-			}
+			if (PTR_ERR(phy->vbus) == -EPROBE_DEFER)
+				return dev_err_probe(dev, PTR_ERR(phy->vbus),
+						     "waiting for regulator %s\n", name);
 
 			phy->vbus = NULL;
 		}

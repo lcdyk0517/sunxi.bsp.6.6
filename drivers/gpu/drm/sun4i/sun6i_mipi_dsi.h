@@ -21,6 +21,9 @@ struct sun6i_dsi_variant {
 };
 
 struct sun6i_dsi {
+	bool boot_display;
+	int boot_clk_count;
+	struct clk_bulk_data *boot_clks;
 	struct drm_connector	connector;
 	struct drm_encoder	encoder;
 	struct mipi_dsi_host	host;
