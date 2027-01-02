@@ -16,7 +16,8 @@
 };
 
 / {
-	joypad {
+	joypad: joypad {
+		darsos,serial-left-stick;
 		compatible = "darsos-joypad";
 
 		pinctrl-names = "default";
@@ -215,3 +216,18 @@
 	};
 };
 &speaker_amp { VCC-supply = <&amp_power>; };
+
+&uart1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart1_pg_pins>;
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+	status = "okay";
+
+	joystick {
+		compatible = "udt,uart-stick";
+		joypad = <&joypad>;
+		invert-x;
+		invert-y;
+	};
+};

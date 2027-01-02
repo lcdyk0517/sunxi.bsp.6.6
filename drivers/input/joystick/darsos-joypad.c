@@ -18,6 +18,7 @@
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/pwm.h>
+#include <linux/random.h>
 #include <linux/regulator/consumer.h>
 #include <linux/workqueue.h>
 #include <asm/unaligned.h>
@@ -66,6 +67,9 @@ struct joypad {
 	struct pwm_device *pwm;
 	struct pwm_state state;
 	bool inverted;
+	bool serial_left;
+	int serial_xy[2];
+	unsigned long serial_deadline;
 	bool switchable_dpad;
 	bool dpad_as_stick;
 	struct work_struct rumble;
@@ -318,7 +322,17 @@ static void pad_poll(struct input_dev *input)
 	}
 	if (pad->switchable_dpad)
 		report_dpad(pad, dir, mode);
-	poll_stick(pad, 0);
+	if (pad->serial_left) {
+		bool valid;
+
+		mutex_lock(&pad->frame_lock);
+		valid = time_before(jiffies, pad->serial_deadline);
+		for (i = 0; i < 2; i++)
+			input_report_abs(input, axes[i], valid ? pad->serial_xy[i] : 0);
+		mutex_unlock(&pad->frame_lock);
+	} else {
+		poll_stick(pad, 0);
+	}
 	poll_stick(pad, 2);
 	input_sync(input);
 }
@@ -605,6 +619,10 @@ static int pad_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "invalid stick configuration\n");
 	pad->switchable_dpad = device_property_read_bool(dev, "darsos,switchable-dpad");
+	pad->serial_left = device_property_read_bool(dev, "darsos,serial-left-stick");
+	if (pad->serial_left && (pad->axis[0].adc || pad->axis[2].adc ||
+				 pad->switchable_dpad))
+		return -EINVAL;
 	if (pad->switchable_dpad) {
 		if (pad->axis[0].adc)
 			return dev_err_probe(dev, -EINVAL, "left stick already wired\n");
@@ -639,7 +657,7 @@ static int pad_probe(struct platform_device *pdev)
 	input->open = pad_open;
 	for (i = 0; i < ARRAY_SIZE(buttons); i++)
 		input_set_capability(input, EV_KEY, buttons[i]);
-	for (i = 0; i < ARRAY_SIZE(axes); i++)
+	for (i = 0; i < (pad->serial_left ? 2 : ARRAY_SIZE(axes)); i++)
 		input_set_abs_params(input, axes[i], -32768, 32767, 128, 2500);
 	if (pad->motor || pad->pwm) {
 		input_set_capability(input, EV_FF, FF_RUMBLE);
@@ -647,7 +665,7 @@ static int pad_probe(struct platform_device *pdev)
 		if (ret)
 			return ret;
 	}
-	if (pad->nkeys || pad->axis[0].adc || pad->axis[2].adc) {
+	if (pad->serial_left || pad->nkeys || pad->axis[0].adc || pad->axis[2].adc) {
 		ret = input_setup_polling(input, pad_poll);
 		if (ret)
 			return ret;
@@ -691,11 +709,17 @@ static struct platform_driver pad_driver = {
 };
 
 #if IS_REACHABLE(CONFIG_SERIAL_DEV_BUS)
-/* One RX-only UART per half. Both send complete button and stick snapshots. */
+/* Split controllers send key and axis snapshots. A stick MCU supplies axes only. */
 struct pad_port {
 	struct joypad *pad;
 	const struct pad_protocol *protocol;
 	bool right;
+	struct serdev_device *serdev;
+	struct delayed_work init_work;
+	struct completion reply;
+	u8 request[6];
+	bool streaming;
+	bool invert[2];
 	u8 frame[20];
 	u16 center[2];
 	u16 center_sum[2];
@@ -851,6 +875,126 @@ static const struct serdev_device_ops port_ops = {
 	.receive_buf = pad_receive,
 };
 
+/* UDT serial sticks use a request/reply followed by periodic snapshots.
+ * Keep the GPIO poller as the sole writer of input frames.
+ */
+static const struct pad_protocol udt_stick = { .frame_len = 8 };
+
+static void udt_frame(struct pad_port *port)
+{
+	struct joypad *pad = port->pad;
+	const u8 *f = port->frame;
+	int i;
+
+	if (!READ_ONCE(port->streaming)) {
+		for (i = 0; i < 3; i++)
+			if (f[3 + i] != (u8)((port->request[3 + i] + i + 1) ^ 0x5a ^ f[6]))
+				return;
+		complete(&port->reply);
+		return;
+	}
+
+	mutex_lock(&pad->frame_lock);
+	for (i = 0; i < 2; i++) {
+		int delta = (int)f[3 + i] - 128;
+
+		pad->serial_xy[i] = scale_stick_axis(port->invert[i] ? -delta : delta,
+						     10, 80);
+	}
+	pad->serial_deadline = jiffies + msecs_to_jiffies(200);
+	mutex_unlock(&pad->frame_lock);
+}
+
+static int udt_receive(struct serdev_device *serdev, const u8 *data, size_t count)
+{
+	struct pad_port *port = serdev_device_get_drvdata(serdev);
+	static const u8 header[] = { 0xa7, 0x10, 0 };
+	size_t i;
+
+	for (i = 0; i < count; i++) {
+		u8 byte = data[i];
+
+		if (port->used < sizeof(header) && byte != header[port->used]) {
+			port->used = 0;
+			if (byte == header[0])
+				port->frame[port->used++] = byte;
+			continue;
+		}
+		port->frame[port->used++] = byte;
+		if (port->used == udt_stick.frame_len) {
+			if (!byte)
+				udt_frame(port);
+			port->used = byte == header[0];
+		}
+	}
+	return count;
+}
+
+static const struct serdev_device_ops udt_ops = {
+	.receive_buf = udt_receive,
+	.write_wakeup = serdev_device_write_wakeup,
+};
+
+static void udt_start(struct work_struct *work)
+{
+	struct pad_port *port = container_of(to_delayed_work(work),
+					     struct pad_port, init_work);
+	static const u8 start[] = { 0xa6, 1, 1, 1, 1, 1 };
+	struct serdev_device *serdev = port->serdev;
+	unsigned long timeout = msecs_to_jiffies(300);
+	int ret;
+
+	/* A powered MCU may continue streaming across suspend. */
+	mutex_lock(&port->pad->frame_lock);
+	if (READ_ONCE(port->streaming) &&
+	    time_before(jiffies, port->pad->serial_deadline)) {
+		mutex_unlock(&port->pad->frame_lock);
+		return;
+	}
+	mutex_unlock(&port->pad->frame_lock);
+	WRITE_ONCE(port->streaming, false);
+	reinit_completion(&port->reply);
+	ret = serdev_device_write(serdev, port->request, sizeof(port->request), timeout);
+	if (ret != sizeof(port->request) ||
+	    !wait_for_completion_timeout(&port->reply, timeout)) {
+		dev_warn(&serdev->dev, "no valid stick reply (%d)\n", ret);
+		return;
+	}
+	msleep(100);
+	ret = serdev_device_write(serdev, start, sizeof(start), timeout);
+	if (ret == sizeof(start))
+		WRITE_ONCE(port->streaming, true);
+	else
+		dev_warn(&serdev->dev, "stick start failed (%d)\n", ret);
+}
+
+static void udt_stop(void *data)
+{
+	struct pad_port *port = data;
+
+	cancel_delayed_work_sync(&port->init_work);
+}
+
+static int port_suspend(struct device *dev)
+{
+	struct pad_port *port = dev_get_drvdata(dev);
+
+	if (port->protocol == &udt_stick)
+		udt_stop(port);
+	return 0;
+}
+
+static int port_resume(struct device *dev)
+{
+	struct pad_port *port = dev_get_drvdata(dev);
+
+	if (port->protocol == &udt_stick)
+		schedule_delayed_work(&port->init_work, msecs_to_jiffies(350));
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(port_pm, port_suspend, port_resume);
+
 static int port_probe(struct serdev_device *serdev)
 {
 	struct device *dev = &serdev->dev;
@@ -891,15 +1035,38 @@ static int port_probe(struct serdev_device *serdev)
 
 	port->right = device_property_read_bool(dev, "right-half");
 	serdev_device_set_drvdata(serdev, port);
-	serdev_device_set_client_ops(serdev, &port_ops);
+	if (port->protocol == &udt_stick) {
+		if (!port->pad->serial_left)
+			return -EINVAL;
+		port->serdev = serdev;
+		port->invert[0] = device_property_read_bool(dev, "invert-x");
+		port->invert[1] = device_property_read_bool(dev, "invert-y");
+		port->request[0] = 0xa6;
+		port->request[1] = 1;
+		get_random_bytes(port->request + 3, 3);
+		init_completion(&port->reply);
+		INIT_DELAYED_WORK(&port->init_work, udt_start);
+		serdev_device_set_client_ops(serdev, &udt_ops);
+	} else {
+		serdev_device_set_client_ops(serdev, &port_ops);
+	}
 	ret = devm_serdev_device_open(dev, serdev);
 	if (ret)
 		return ret;
 	serdev_device_set_flow_control(serdev, false);
+	if (port->protocol == &udt_stick) {
+		if (!serdev_device_set_baudrate(serdev, 9600))
+			return -EIO;
+		ret = devm_add_action_or_reset(dev, udt_stop, port);
+		if (!ret)
+			schedule_delayed_work(&port->init_work, msecs_to_jiffies(250));
+		return ret;
+	}
 	return serdev_device_set_baudrate(serdev, 19200) ? 0 : -EIO;
 }
 
 static const struct of_device_id port_match[] = {
+	{ .compatible = "udt,uart-stick", .data = &udt_stick },
 	{ .compatible = "trimui,tsp-pad", .data = &protocol_8byte },
 	{ .compatible = "trimui,tsps-pad", .data = &protocol_20byte },
 	{}
@@ -911,6 +1078,7 @@ static struct serdev_device_driver port_driver = {
 	.driver = {
 		.name = DRV_NAME "-uart",
 		.of_match_table = port_match,
+		.pm = pm_sleep_ptr(&port_pm),
 	},
 };
 

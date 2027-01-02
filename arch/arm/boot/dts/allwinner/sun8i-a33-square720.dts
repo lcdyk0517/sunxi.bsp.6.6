@@ -5,7 +5,11 @@
 / {
  model = "dArsOS F400";
  compatible = "darsos,a33-square720", "allwinner,sun8i-a33";
- aliases { serial0 = &uart2; mmc0 = &mmc0; };
+	aliases {
+		serial0 = &uart2;
+		serial1 = &uart1;
+		mmc0 = &mmc0;
+	};
  chosen {
   stdout-path = "serial0:115200n8";
   darsos,display-pipeline = <&be0 &drc0 &tcon0 &dsi &dphy &square_panel &backlight>;
