@@ -216,7 +216,8 @@ dtb-$(CONFIG_MACH_SUN8I) += \
 	sun8i-a33-sinlinx-sina33.dtb \
 	sun8i-a33-f35v.dtb \
 	sun8i-a33-f35v-600.dtb \
-	sun8i-a33-ga36.dtb \
+	sun8i-a33-ga36-0730.dtb \
+	sun8i-a33-ga36-0730-600.dtb \
 	sun8i-a33-square720.dtb \
 	sun8i-a33-square720-600.dtb \
 	sun8i-a83t-allwinner-h8homlet-v2.dtb \

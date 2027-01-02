@@ -411,12 +411,12 @@ void __init mount_root(char *root_device_name)
 static void __init wait_for_root(char *root_device_name)
 {
 	ktime_t end;
-	int err, loop = 0;
+	int err;
 
 	if (ROOT_DEV != 0)
 		return;
 
-	pr_err("Waiting for root device %s...\n", root_device_name);
+	pr_info("Waiting for root device %s...\n", root_device_name);
 
 	end = ktime_add_ms(ktime_get_raw(), root_wait);
 
@@ -424,17 +424,12 @@ static void __init wait_for_root(char *root_device_name)
 		err = early_lookup_bdev(root_device_name, &ROOT_DEV);
 		if (!err)
 			break;
-		if (loop == 0 || ++loop >= 400) {
-			pr_err("a527: rootwait lookup err=%d probe_done=%d\n",
-			       err, driver_probe_done());
-			printk_all_partitions();
-			loop = 0;
-		} else {
-			loop++;
-		}
 		msleep(5);
-		if (root_wait > 0 && ktime_after(ktime_get_raw(), end))
+		if (root_wait > 0 && ktime_after(ktime_get_raw(), end)) {
+			pr_err("Timed out waiting for root device %s: %d\n",
+			       root_device_name, err);
 			break;
+		}
 	}
 
 	async_synchronize_full();

@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+#include "sun8i-a33.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+/ {
+ model = "dArsOS GA36-0730";
+ compatible = "darsos,ga36-0730", "allwinner,sun8i-a33";
+};
+#include "sun8i-a33-handheld.dtsi"
+#include "a33-vga-dsi.dtsi"
+
+&joypad {
+ /delete-property/ darsos,serial-left-stick;
+ darsos,serial-dual-stick;
+};
