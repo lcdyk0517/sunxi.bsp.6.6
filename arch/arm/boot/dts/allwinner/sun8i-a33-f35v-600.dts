@@ -1,0 +1,3 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "sun8i-a33-f35v.dts"
+#include "sun8i-a33-handheld-600.dtsi"

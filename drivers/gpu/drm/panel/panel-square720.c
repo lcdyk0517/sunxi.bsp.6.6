@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Four lane square DSI panel. Board wiring and register pairs live in DT. */
+/* Four lane DSI panel. Board wiring and register pairs live in DT. */
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
@@ -140,7 +140,9 @@ static int square_probe(struct mipi_dsi_device *dsi)
 	dsi->lanes = lanes;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
-			  MIPI_DSI_MODE_NO_EOT_PACKET | MIPI_DSI_MODE_LPM;
+			  MIPI_DSI_MODE_LPM;
+	if (!of_property_read_bool(dev->of_node, "darsos,hs-eotp"))
+		dsi->mode_flags |= MIPI_DSI_MODE_NO_EOT_PACKET;
 	drm_panel_init(&p->panel, dev, &square_funcs, DRM_MODE_CONNECTOR_DSI);
 	ret = drm_panel_of_backlight(&p->panel);
 	if (ret)
@@ -163,6 +165,7 @@ static void square_remove(struct mipi_dsi_device *dsi)
 
 static const struct of_device_id square_of_match[] = {
 	{ .compatible = "darsos,square720-dsi" },
+	{ .compatible = "darsos,a33-dcs-panel" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, square_of_match);

@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+#include "sun8i-a33.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+/ {
+ model = "dArsOS GA36";
+ compatible = "darsos,ga36", "allwinner,sun8i-a33";
+};
+#include "sun8i-a33-handheld.dtsi"
+#include "a33-vga-dsi.dtsi"
+
+&joypad {
+ /delete-property/ darsos,serial-left-stick;
+ darsos,serial-dual-stick;
+};
+
+/* Start at the stock CPU limit while validating this revision. */
+&cpu0_opp_table {
+ /delete-node/ opp-1248000000;
+ /delete-node/ opp-1296000000;
+};
+
+&{/thermal-zones/cpu-thermal/cooling-maps/map_boost} {
+ cooling-device = <&cpu0 1 1>;
+};

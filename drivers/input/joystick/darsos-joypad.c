@@ -67,8 +67,8 @@ struct joypad {
 	struct pwm_device *pwm;
 	struct pwm_state state;
 	bool inverted;
-	bool serial_left;
-	int serial_xy[2];
+	u8 serial_axes;
+	int serial_xy[ARRAY_SIZE(axes)];
 	unsigned long serial_deadline;
 	bool switchable_dpad;
 	bool dpad_as_stick;
@@ -322,18 +322,18 @@ static void pad_poll(struct input_dev *input)
 	}
 	if (pad->switchable_dpad)
 		report_dpad(pad, dir, mode);
-	if (pad->serial_left) {
+	if (pad->serial_axes) {
 		bool valid;
 
 		mutex_lock(&pad->frame_lock);
 		valid = time_before(jiffies, pad->serial_deadline);
-		for (i = 0; i < 2; i++)
+		for (i = 0; i < pad->serial_axes; i++)
 			input_report_abs(input, axes[i], valid ? pad->serial_xy[i] : 0);
 		mutex_unlock(&pad->frame_lock);
 	} else {
 		poll_stick(pad, 0);
+		poll_stick(pad, 2);
 	}
-	poll_stick(pad, 2);
 	input_sync(input);
 }
 
@@ -619,8 +619,14 @@ static int pad_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "invalid stick configuration\n");
 	pad->switchable_dpad = device_property_read_bool(dev, "darsos,switchable-dpad");
-	pad->serial_left = device_property_read_bool(dev, "darsos,serial-left-stick");
-	if (pad->serial_left && (pad->axis[0].adc || pad->axis[2].adc ||
+	if (device_property_read_bool(dev, "darsos,serial-left-stick"))
+		pad->serial_axes = 2;
+	if (device_property_read_bool(dev, "darsos,serial-dual-stick")) {
+		if (pad->serial_axes)
+			return -EINVAL;
+		pad->serial_axes = ARRAY_SIZE(axes);
+	}
+	if (pad->serial_axes && (pad->axis[0].adc || pad->axis[2].adc ||
 				 pad->switchable_dpad))
 		return -EINVAL;
 	if (pad->switchable_dpad) {
@@ -657,7 +663,7 @@ static int pad_probe(struct platform_device *pdev)
 	input->open = pad_open;
 	for (i = 0; i < ARRAY_SIZE(buttons); i++)
 		input_set_capability(input, EV_KEY, buttons[i]);
-	for (i = 0; i < (pad->serial_left ? 2 : ARRAY_SIZE(axes)); i++)
+	for (i = 0; i < (pad->serial_axes ?: ARRAY_SIZE(axes)); i++)
 		input_set_abs_params(input, axes[i], -32768, 32767, 128, 2500);
 	if (pad->motor || pad->pwm) {
 		input_set_capability(input, EV_FF, FF_RUMBLE);
@@ -665,7 +671,7 @@ static int pad_probe(struct platform_device *pdev)
 		if (ret)
 			return ret;
 	}
-	if (pad->serial_left || pad->nkeys || pad->axis[0].adc || pad->axis[2].adc) {
+	if (pad->serial_axes || pad->nkeys || pad->axis[0].adc || pad->axis[2].adc) {
 		ret = input_setup_polling(input, pad_poll);
 		if (ret)
 			return ret;
@@ -719,7 +725,7 @@ struct pad_port {
 	struct completion reply;
 	u8 request[6];
 	bool streaming;
-	bool invert[2];
+	bool invert[ARRAY_SIZE(axes)];
 	u8 frame[20];
 	u16 center[2];
 	u16 center_sum[2];
@@ -895,7 +901,7 @@ static void udt_frame(struct pad_port *port)
 	}
 
 	mutex_lock(&pad->frame_lock);
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < pad->serial_axes; i++) {
 		int delta = (int)f[3 + i] - 128;
 
 		pad->serial_xy[i] = scale_stick_axis(port->invert[i] ? -delta : delta,
@@ -1036,11 +1042,13 @@ static int port_probe(struct serdev_device *serdev)
 	port->right = device_property_read_bool(dev, "right-half");
 	serdev_device_set_drvdata(serdev, port);
 	if (port->protocol == &udt_stick) {
-		if (!port->pad->serial_left)
+		if (!port->pad->serial_axes)
 			return -EINVAL;
 		port->serdev = serdev;
 		port->invert[0] = device_property_read_bool(dev, "invert-x");
 		port->invert[1] = device_property_read_bool(dev, "invert-y");
+		port->invert[2] = device_property_read_bool(dev, "invert-rx");
+		port->invert[3] = device_property_read_bool(dev, "invert-ry");
 		port->request[0] = 0xa6;
 		port->request[1] = 1;
 		get_random_bytes(port->request + 3, 3);

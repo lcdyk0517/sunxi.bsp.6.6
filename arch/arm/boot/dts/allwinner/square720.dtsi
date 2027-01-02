@@ -2,7 +2,7 @@
 &dsi {
  status = "okay";
  vcc-dsi-supply = <&reg_dc1sw>;
- square_panel: panel@0 {
+ panel_dsi: panel@0 {
   compatible = "darsos,square720-dsi";
   reg = <0>;
   reset-gpios = <&pio 7 7 GPIO_ACTIVE_LOW>;

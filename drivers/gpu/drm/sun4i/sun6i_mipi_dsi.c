@@ -762,7 +762,9 @@ static void sun6i_dsi_encoder_enable(struct drm_encoder *encoder)
 	regmap_write(dsi->regs, SUN6I_DSI_CTL_REG, SUN6I_DSI_CTL_EN);
 
 	regmap_write(dsi->regs, SUN6I_DSI_BASIC_CTL0_REG,
-		     SUN6I_DSI_BASIC_CTL0_ECC_EN | SUN6I_DSI_BASIC_CTL0_CRC_EN);
+		     SUN6I_DSI_BASIC_CTL0_ECC_EN | SUN6I_DSI_BASIC_CTL0_CRC_EN |
+		     (of_property_read_bool(device->dev.of_node, "darsos,hs-eotp") ?
+		      SUN6I_DSI_BASIC_CTL0_HS_EOTP_EN : 0));
 
 	regmap_write(dsi->regs, SUN6I_DSI_TRANS_START_REG, 10);
 	regmap_write(dsi->regs, SUN6I_DSI_TRANS_ZERO_REG, 0);
