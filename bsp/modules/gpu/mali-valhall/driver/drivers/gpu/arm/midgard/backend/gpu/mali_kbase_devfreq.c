@@ -120,6 +120,7 @@ kbase_devfreq_target(struct device *dev, unsigned long *target_freq, u32 flags)
 	struct dev_pm_opp *opp;
 	unsigned long nominal_freq;
 	unsigned long volt;
+	int ret;
 #if 0
 	unsigned long freqs[BASE_MAX_NR_CLOCKS_REGULATORS] = {0};
 #if IS_ENABLED(CONFIG_REGULATOR)
@@ -136,6 +137,8 @@ kbase_devfreq_target(struct device *dev, unsigned long *target_freq, u32 flags)
 	rcu_read_lock();
 #endif
 	opp = devfreq_recommended_opp(dev, &nominal_freq, flags);
+	if (!IS_ERR_OR_NULL(opp))
+		volt = dev_pm_opp_get_voltage(opp);
 #if KERNEL_VERSION(4, 11, 0) > LINUX_VERSION_CODE
 	rcu_read_unlock();
 #endif
@@ -234,12 +237,10 @@ kbase_devfreq_target(struct device *dev, unsigned long *target_freq, u32 flags)
 #endif
 #endif
 
-	volt = dev_pm_opp_get_voltage(opp);
-	sunxi_dvfs_target(kbdev, &nominal_freq, volt);
-
+	ret = sunxi_dvfs_target(kbdev, &nominal_freq, volt);
 	*target_freq = nominal_freq;
-	kbdev->current_nominal_freq = nominal_freq;
-	//kbdev->current_core_mask = core_mask;
+	if (ret)
+		return ret;
 
 	KBASE_TLSTREAM_AUX_DEVFREQ_TARGET(kbdev, (u64)nominal_freq);
 

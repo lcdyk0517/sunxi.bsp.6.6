@@ -63,23 +63,68 @@ static inline void iounmap_regs(void)
 	iounmap(sunxi_data->regs.drm.ioaddr);
 }
 
+#if IS_ENABLED(CONFIG_ARCH_SUN55IW3) || IS_ENABLED(CONFIG_ARCH_SUN65IW1)
+static int sunxi_gpu_set_clock(struct kbase_device *kbdev, unsigned long rate)
+{
+	struct clk *core = kbdev->clocks[0];
+	struct clk *pll = sunxi_data->pll_gpu;
+	struct clk *parent = pll;
+	int ret;
+
+	if (rate != sunxi_data->max_freq) {
+		switch (rate) {
+		case 800000000: parent = sunxi_data->sunxi_clocks[CLK_IDX_800]; break;
+		case 600000000: parent = sunxi_data->sunxi_clocks[CLK_IDX_600]; break;
+		case 400000000: parent = sunxi_data->sunxi_clocks[CLK_IDX_400]; break;
+		case 300000000: parent = sunxi_data->sunxi_clocks[CLK_IDX_300]; break;
+		case 200000000: parent = sunxi_data->sunxi_clocks[CLK_IDX_200]; break;
+		default:
+			if (rate < 600000000)
+				parent = sunxi_data->sunxi_clocks[CLK_IDX_600];
+			break;
+		}
+	}
+
+	if (IS_ERR_OR_NULL(parent))
+		return -ENODEV;
+	/* Multiple high OPPs share pll-gpu. Park the core on the fixed
+	 * source before retuning and verify the PLL before switching back.
+	 */
+	if (parent == pll && clk_get_rate(pll) != rate) {
+		struct clk *safe = sunxi_data->sunxi_clocks[CLK_IDX_600];
+
+		if (IS_ERR_OR_NULL(safe))
+			return -ENODEV;
+		ret = clk_set_parent(core, safe);
+		if (ret)
+			return ret;
+		if (!clk_is_match(clk_get_parent(core), safe))
+			return -EIO;
+		ret = clk_set_rate(pll, rate);
+		if (ret)
+			return ret;
+		if (clk_get_rate(pll) != rate)
+			return -ERANGE;
+	}
+	ret = clk_set_parent(core, parent);
+	if (ret)
+		return ret;
+	ret = clk_set_rate(core, rate);
+	if (ret)
+		return ret;
+	return clk_get_rate(core) == rate ? 0 : -ERANGE;
+}
+#endif
+
 int sunxi_chang_freq_safe(struct kbase_device *kbdev, unsigned long *freq, unsigned long u_volt)
 {
 	int ret = 0;
-	static const char *pll_gpu_name;
-	const char *gpu_parent_name = NULL;
-	struct clk *gpu_parent = NULL;
+	struct clk *parent = clk_get_parent(kbdev->clocks[0]);
+	bool hold_pll;
 
-	gpu_parent = clk_get_parent(kbdev->clocks[0]);
-	if (IS_ERR_OR_NULL(gpu_parent)) {
-		sunxi_err(kbdev->dev, "failed to get gpu parent clk,"
-				"gpu will not change frequency\n");
+	if (IS_ERR_OR_NULL(parent))
 		return -EINVAL;
-	}
-
-	gpu_parent_name = __clk_get_name(gpu_parent);
-	if (!pll_gpu_name && !IS_ERR_OR_NULL(sunxi_data->pll_gpu))
-		pll_gpu_name = __clk_get_name(sunxi_data->pll_gpu);
+	hold_pll = clk_is_match(parent, sunxi_data->pll_gpu);
 
 	/*
 	 * NOTE: In the kbase_device_runtime_suspend call process, driver will queue
@@ -93,7 +138,7 @@ int sunxi_chang_freq_safe(struct kbase_device *kbdev, unsigned long *freq, unsig
 	 * would stuck.So in order to avoid this issue, we need to enable the pll gpui
 	 * once more.
 	 */
-	if (pll_gpu_name && strcmp(pll_gpu_name, gpu_parent_name) == 0)
+	if (hold_pll)
 		ret = clk_prepare_enable(sunxi_data->pll_gpu);
 
 	if (ret) {
@@ -102,171 +147,40 @@ int sunxi_chang_freq_safe(struct kbase_device *kbdev, unsigned long *freq, unsig
 		return ret;
 	}
 #if IS_ENABLED(CONFIG_ARCH_SUN55IW3) || IS_ENABLED(CONFIG_ARCH_SUN65IW1)
-	// increase frequency
-	if (sunxi_data->current_freq < *freq) {
-		// increase voltage first when up frequency
-		if (sunxi_data->independent_power && u_volt != sunxi_data->current_u_volt) {
+	/* Raise voltage before increasing the clock. Never lower it until
+	 * the slower clock has been verified.
+	 */
 #ifdef CONFIG_REGULATOR
-			ret = regulator_set_voltage(kbdev->regulators[0], u_volt, u_volt);
-			if (ret < 0) {
-				sunxi_err(kbdev->dev, "set gpu regulators err %d!\n", ret);
-				return ret;
-			}
-#endif
-			sunxi_data->current_u_volt = u_volt;
-#ifdef CONFIG_MALI_DEVFREQ
-			kbdev->current_voltages[0] = u_volt;
-#endif
-		}
-		/* then set frequency. No need to dynamic change pll-gpu
-		 * frequency, otherwise will cause the pll-gpu is not linear
-		 * frequency tune.The kbdev->clocks[0] is clk-gpu.
-		*/
-		if ((*freq <= 600000000 || *freq == 800000000) && *freq != sunxi_data->max_freq) {
-			int clk_idx = 0;
-			switch (*freq) {
-			case 800000000:
-				clk_idx = CLK_IDX_800;
-				break;
-			case 600000000:
-				clk_idx = CLK_IDX_600;
-				break;
-			case 400000000:
-				clk_idx = CLK_IDX_400;
-				break;
-			case 300000000:
-				clk_idx = CLK_IDX_300;
-				break;
-			case 200000000:
-				clk_idx = CLK_IDX_200;
-				break;
-			default:
-				clk_idx = CLK_IDX_600;
-			}
-			ret = clk_set_parent(kbdev->clocks[0], sunxi_data->sunxi_clocks[clk_idx]);
-			if (ret < 0) {
-				sunxi_err(kbdev->dev, "set gpu parent to %s err %d!\n",
-						SUNXI_CLOCK_NAMES[clk_idx], ret);
-				return ret;
-			}
-			ret = clk_set_rate(kbdev->clocks[0], *freq);
-			if (ret < 0) {
-				sunxi_err(kbdev->dev, "set gpu core clock to %ld err %d!\n", *freq, ret);
-				return ret;
-			}
-		} else {
-			if (sunxi_data->last_pll_gpu_freq > 0 && sunxi_data->last_pll_gpu_freq != *freq) {
-				sunxi_err(kbdev->dev, "freq cur,last=%ld,%ld, must not change!\n",
-						*freq, sunxi_data->last_pll_gpu_freq);
-			}
-			if (sunxi_data->last_pll_gpu_freq != *freq) {
-				ret = clk_set_parent(kbdev->clocks[0], sunxi_data->sunxi_clocks[CLK_IDX_600]);
-				if (ret < 0) {
-					sunxi_err(kbdev->dev, "set gpu parent to %s err %d!\n",
-							  SUNXI_CLOCK_NAMES[CLK_IDX_600], ret);
-					return ret;
-				}
-				ret = clk_set_rate(sunxi_data->pll_gpu, *freq);
-				if (ret < 0) {
-					sunxi_err(kbdev->dev, "set pll_gpu to %ld err %d!\n", *freq, ret);
-					return ret;
-				}
-			}
-			sunxi_data->last_pll_gpu_freq = *freq;
-			ret = clk_set_parent(kbdev->clocks[0], sunxi_data->pll_gpu);
-			if (ret < 0) {
-				sunxi_err(kbdev->dev, "set gpu parent to pll gpu err %d!\n", ret);
-				return ret;
-			}
-			ret = clk_set_rate(kbdev->clocks[0], *freq);
-		}
-		sunxi_data->current_freq = *freq;
-	} else {
-		/* decrease frequency first when down frequency, then set
-		 * voltage. No need to dynamic change pll-gpu frequency,
-		 * otherwise will cause the pll-gpu is not linear frequency
-		 * tune. The kbdev->clocks[0] is clk-gpu.
-		 */
-		if ((*freq <= 600000000 || *freq == 800000000) && *freq != sunxi_data->max_freq) {
-			int clk_idx = 0;
-			switch (*freq) {
-			case 800000000:
-				clk_idx = CLK_IDX_800;
-				break;
-			case 600000000:
-				clk_idx = CLK_IDX_600;
-				break;
-			case 400000000:
-				clk_idx = CLK_IDX_400;
-				break;
-			case 300000000:
-				clk_idx = CLK_IDX_300;
-				break;
-			case 200000000:
-				clk_idx = CLK_IDX_200;
-				break;
-			default:
-				clk_idx = CLK_IDX_600;
-			}
-			ret = clk_set_parent(kbdev->clocks[0], sunxi_data->sunxi_clocks[clk_idx]);
-			if (ret < 0) {
-				sunxi_err(kbdev->dev, "set gpu parent to %s err %d!\n",
-						SUNXI_CLOCK_NAMES[clk_idx], ret);
-				return ret;
-			}
-			ret = clk_set_rate(kbdev->clocks[0], *freq);
-			if (ret < 0) {
-				sunxi_err(kbdev->dev, "set gpu core clock to %ld err %d!\n", *freq, ret);
-				return ret;
-			}
-		} else {
-			if (sunxi_data->last_pll_gpu_freq > 0 && sunxi_data->last_pll_gpu_freq != *freq) {
-				sunxi_err(kbdev->dev, "freq cur,last=%ld,%ld, must not change!\n",
-						*freq, sunxi_data->last_pll_gpu_freq);
-			}
-			if (sunxi_data->last_pll_gpu_freq != *freq) {
-				ret = clk_set_parent(kbdev->clocks[0], sunxi_data->sunxi_clocks[CLK_IDX_600]);
-				if (ret < 0) {
-					sunxi_err(kbdev->dev, "set gpu parent to %s err %d!\n",
-							  SUNXI_CLOCK_NAMES[CLK_IDX_600], ret);
-					return ret;
-				}
-				ret = clk_set_rate(sunxi_data->pll_gpu, *freq);
-				if (ret < 0) {
-					sunxi_err(kbdev->dev, "set pll_gpu to %ld err %d!\n", *freq, ret);
-					return ret;
-				}
-			}
-			sunxi_data->last_pll_gpu_freq = *freq;
-			ret = clk_set_parent(kbdev->clocks[0], sunxi_data->pll_gpu);
-			if (ret < 0) {
-				sunxi_err(kbdev->dev, "set gpu parent to pll gpu err %d!\n", ret);
-				return ret;
-			}
-			ret = clk_set_rate(kbdev->clocks[0], *freq);
-			if (ret < 0) {
-				sunxi_err(kbdev->dev, "set gpu core clock to %ld err %d!\n", *freq, ret);
-				return ret;
-			}
-		}
-		sunxi_data->current_freq = *freq;
-		// decrease voltage
-		if (sunxi_data->independent_power && u_volt != sunxi_data->current_u_volt) {
-#ifdef CONFIG_REGULATOR
-			ret = regulator_set_voltage(kbdev->regulators[0], u_volt, u_volt);
-			if (ret < 0) {
-				sunxi_err(kbdev->dev, "set gpu regulators err %d!\n", ret);
-				return ret;
-			}
-#endif
-			sunxi_data->current_u_volt = u_volt;
-#ifdef CONFIG_MALI_DEVFREQ
-			kbdev->current_voltages[0] = u_volt;
-#endif
-		}
+	if (sunxi_data->independent_power && u_volt > sunxi_data->current_u_volt) {
+		ret = regulator_set_voltage(kbdev->regulators[0], u_volt, u_volt);
+		if (ret)
+			goto out;
+		sunxi_data->current_u_volt = u_volt;
 	}
 #endif
-	if (pll_gpu_name && strcmp(pll_gpu_name, gpu_parent_name) == 0)
+	ret = sunxi_gpu_set_clock(kbdev, *freq);
+	sunxi_data->current_freq = clk_get_rate(kbdev->clocks[0]);
+	if (ret) {
+		dev_err_ratelimited(kbdev->dev, "GPU clock request %lu Hz failed (%d), actual %lu Hz\n",
+				    *freq, ret, sunxi_data->current_freq);
+		goto out;
+	}
+#ifdef CONFIG_REGULATOR
+	if (sunxi_data->independent_power && u_volt < sunxi_data->current_u_volt) {
+		ret = regulator_set_voltage(kbdev->regulators[0], u_volt, u_volt);
+		if (!ret)
+			sunxi_data->current_u_volt = u_volt;
+	}
+#endif
+out:
+#ifdef CONFIG_MALI_DEVFREQ
+	if (sunxi_data->independent_power)
+		kbdev->current_voltages[0] = sunxi_data->current_u_volt;
+#endif
+	if (ret)
+		*freq = sunxi_data->current_freq;
+#endif
+	if (hold_pll)
 		clk_disable_unprepare(sunxi_data->pll_gpu);
 
 	/* sync freq info to dvfs when change freq by sysfs file */
@@ -281,6 +195,8 @@ int sunxi_chang_freq_safe(struct kbase_device *kbdev, unsigned long *freq, unsig
 #ifdef CONFIG_MALI_DEVFREQ
 int sunxi_dvfs_target(struct kbase_device *kbdev, unsigned long *freq, unsigned long u_volt)
 {
+	int ret;
+
 	mutex_lock(&sunxi_data->sunxi_lock);
 	/* When pm_callback_resume(system level resume) is called, the sunxi_data->
 	 * is_resume_pll_gpu is true, we must set the gpu's freq at max_freq, which
@@ -289,13 +205,13 @@ int sunxi_dvfs_target(struct kbase_device *kbdev, unsigned long *freq, unsigned 
 	if (!sunxi_data->is_resume_pll_gpu && (!sunxi_data->dvfs_ctrl || sunxi_data->sence_ctrl)) {
 		*freq = kbdev->current_nominal_freq;
 		mutex_unlock(&sunxi_data->sunxi_lock);
-		return -ENODEV;
+		return 0;
 	}
 
-	sunxi_chang_freq_safe(kbdev, freq, u_volt);
+	ret = sunxi_chang_freq_safe(kbdev, freq, u_volt);
 	mutex_unlock(&sunxi_data->sunxi_lock);
 
-	return 0;
+	return ret;
 }
 #endif
 
@@ -368,11 +284,12 @@ static ssize_t scene_ctrl_cmd_store(struct device *dev,
 		}
 #endif
 		mutex_lock(&sunxi_data->sunxi_lock);
-		sunxi_chang_freq_safe(s_kbdev, &val, volt);
+		err = sunxi_chang_freq_safe(s_kbdev, &val, volt);
 		mutex_unlock(&sunxi_data->sunxi_lock);
-#ifdef CONFIG_MALI_DEVFREQ
-		s_kbdev->current_nominal_freq = val;
-#endif
+		if (err) {
+			sunxi_data->sence_ctrl = 0;
+			return err;
+		}
 		break;
 
 	default:
@@ -559,8 +476,10 @@ static ssize_t sunxi_gpu_freq_store(struct device *dev,
 	 * change the gpu's voltage; we don't care man_u_volt value.
 	 */
 	mutex_lock(&sunxi_data->sunxi_lock);
-	sunxi_chang_freq_safe(kbdev, &man_freq, man_u_volt);
+	ret = sunxi_chang_freq_safe(kbdev, &man_freq, man_u_volt);
 	mutex_unlock(&sunxi_data->sunxi_lock);
+	if (ret)
+		return ret;
 
 	/* If you manually change the GPU frequency, dvfs will be disabled */
 	sunxi_data->dvfs_ctrl = 0;
@@ -1094,7 +1013,6 @@ int sunxi_platform_init(struct kbase_device *kbdev)
 	kbdev->current_voltages[0] = u_volt;
 #endif
 	sunxi_data->current_freq = freq;
-	sunxi_data->last_pll_gpu_freq = freq;
 	sunxi_data->current_u_volt = u_volt;
 
 	if (sysfs_create_group(&kbdev->dev->kobj, &sunxi_gpu_attribute_group)) {

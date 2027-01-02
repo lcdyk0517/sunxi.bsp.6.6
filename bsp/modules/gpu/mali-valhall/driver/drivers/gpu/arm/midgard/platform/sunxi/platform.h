@@ -78,7 +78,6 @@ struct sunxi_data {
 	unsigned long max_freq;
 	unsigned long max_u_volt;
 	unsigned long current_freq;
-	unsigned long last_pll_gpu_freq;
 	unsigned long current_u_volt;
 	struct kbasep_pm_metrics sunxi_last;
 	struct clk *extra_gpu_clk[BASE_MAX_NR_EXTRA_CLOCKS];
