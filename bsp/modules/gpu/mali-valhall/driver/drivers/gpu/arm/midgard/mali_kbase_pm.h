@@ -30,6 +30,7 @@
 
 #define PM_ENABLE_IRQS       0x01
 #define PM_HW_ISSUES_DETECT  0x02
+#define PM_JM_RECOVERY       0x08
 
 #ifdef CONFIG_MALI_ARBITER_SUPPORT
 /* In the case that the GPU was granted by the Arbiter, it will have

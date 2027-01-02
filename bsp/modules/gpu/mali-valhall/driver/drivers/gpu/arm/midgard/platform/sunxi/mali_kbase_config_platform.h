@@ -40,6 +40,8 @@ extern struct kbase_pm_callback_conf sunxi_pm_callbacks;
 extern struct kbase_platform_funcs_conf sunxi_platform_conf;
 
 #define PLATFORM_PROTECTED_CALLBACKS (&sunxi_protected_ops)
+/* The Sunxi callback only changes the secure controller's GPU access bit. */
+#define PLATFORM_JM_NEEDS_GPU_RESET 1
 
 extern struct protected_mode_ops sunxi_protected_ops;
 /**

@@ -3227,8 +3227,18 @@ int kbase_pm_init_hw(struct kbase_device *kbdev, unsigned int flags)
 #ifdef CONFIG_MALI_ARBITER_SUPPORT
 	if (!(flags & PM_NO_RESET))
 #endif /* CONFIG_MALI_ARBITER_SUPPORT */
+	{
 		err = kbdev->protected_ops->protected_mode_disable(
 				kbdev->protected_dev);
+#ifdef PLATFORM_JM_NEEDS_GPU_RESET
+		/* The SoC access switch does not reset the job manager.
+		 * Use the DDK reset command, completion IRQ and bounded
+		 * hard-reset fallback only for recovery, not normal power-up.
+		 */
+		if (!err && (flags & PM_JM_RECOVERY))
+			err = kbase_pm_do_reset(kbdev);
+#endif
+	}
 
 	spin_lock_irqsave(&kbdev->hwaccess_lock, irq_flags);
 #if MALI_USE_CSF

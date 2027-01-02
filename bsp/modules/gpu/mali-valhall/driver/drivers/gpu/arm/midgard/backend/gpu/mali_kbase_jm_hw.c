@@ -31,6 +31,7 @@
 #include <mali_kbase_hw.h>
 #include <mali_kbase_hwaccess_jm.h>
 #include <mali_kbase_reset_gpu.h>
+#include <mali_kbase_pm.h>
 #include <mali_kbase_ctx_sched.h>
 #include <mali_kbase_kinstr_jm.h>
 #include <mali_kbase_hwaccess_instr.h>
@@ -203,9 +204,10 @@ int kbase_job_hw_submit(struct kbase_device *kbdev, struct kbase_jd_atom *katom,
 	kctx = katom->kctx;
 
 	/* Command register must be available */
-	if (WARN(!kbasep_jm_is_js_free(kbdev, js, kctx),
-		 "Attempting to assign to occupied slot %d in kctx %pK\n", js, (void *)kctx))
-		return -EPERM;
+	if (unlikely(!kbasep_jm_is_js_free(kbdev, js, kctx))) {
+		dev_err_ratelimited(kbdev->dev, "JM slot %d busy, deferring submission\n", js);
+		return -EBUSY;
+	}
 
 	dev_dbg(kctx->kbdev->dev, "Write JS_HEAD_NEXT 0x%llx for atom %pK\n",
 		jc_head, (void *)katom);
@@ -1056,6 +1058,7 @@ static void kbasep_reset_timeout_worker(struct work_struct *data)
 	ktime_t end_timestamp = ktime_get_raw();
 	struct kbasep_js_device_data *js_devdata;
 	bool silent = false;
+	int reset_err;
 	u32 max_loops = KBASE_CLEAN_CACHE_MAX_LOOPS;
 
 	kbdev = container_of(data, struct kbase_device,
@@ -1171,7 +1174,24 @@ static void kbasep_reset_timeout_worker(struct work_struct *data)
 	kbase_instr_hwcnt_on_before_reset(kbdev);
 
 	/* Reset the GPU */
-	kbase_pm_init_hw(kbdev, 0);
+	reset_err = kbase_pm_init_hw(kbdev, silent ? 0 : PM_JM_RECOVERY);
+	/* Check the live NEXT registers before any context can resubmit.
+	 * JOB_IRQ_JS_STATE only reflects the previous IRQ clear.
+	 */
+	if (!silent && !reset_err) {
+		unsigned int js;
+
+		for (js = 0; js < kbdev->gpu_props.num_job_slots; js++) {
+			u32 next = kbase_reg_read(kbdev, JOB_SLOT_REG(js, JS_COMMAND_NEXT));
+
+			if (next) {
+				dev_err(kbdev->dev, "JM slot %u NEXT still busy: %#x\n", js, next);
+				reset_err = -EBUSY;
+			}
+		}
+	}
+	if (reset_err)
+		dev_err(kbdev->dev, "JM reset failed: %d\n", reset_err);
 
 	mutex_unlock(&kbdev->pm.lock);
 
@@ -1207,10 +1227,12 @@ static void kbasep_reset_timeout_worker(struct work_struct *data)
 						KBASE_RESET_GPU_NOT_PENDING);
 
 	wake_up(&kbdev->hwaccess.backend.reset_wait);
-	if (!silent)
-		dev_err(kbdev->dev, "Reset complete");
+	if (!silent && !reset_err)
+		dev_info(kbdev->dev, "JM reset complete, NEXT slots clear\n");
 
 	/* Try submitting some jobs to restart processing */
+	if (reset_err)
+		goto out_idle;
 	KBASE_KTRACE_ADD_JM(kbdev, JM_SUBMIT_AFTER_RESET, NULL, NULL, 0u, 0);
 	kbase_js_sched_all(kbdev);
 
@@ -1219,6 +1241,7 @@ static void kbasep_reset_timeout_worker(struct work_struct *data)
 	kbase_backend_slot_update(kbdev);
 	spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
 
+out_idle:
 	kbase_pm_context_idle(kbdev);
 
 	/* Re-enable GPU hardware counters */
