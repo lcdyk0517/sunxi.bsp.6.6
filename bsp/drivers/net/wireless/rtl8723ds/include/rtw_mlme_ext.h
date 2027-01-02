@@ -23,15 +23,16 @@
  *	This will increase the chance to receive the probe response from SoftAP. */
 #define SURVEY_TO		(100)
 
-#define REAUTH_TO		(300) /* (50) */
-#define REASSOC_TO		(300) /* (50) */
+/* Allow more chances after lost management frames on a busy 2.4 GHz channel. */
+#define REAUTH_TO		(200)
+#define REASSOC_TO		(200)
 /* #define DISCONNECT_TO	(3000) */
 #define ADDBA_TO			(2000)
 
 #define LINKED_TO (1) /* unit:2 sec, 1x2 = 2 sec */
 
-#define REAUTH_LIMIT	(4)
-#define REASSOC_LIMIT	(4)
+#define REAUTH_LIMIT	(8)
+#define REASSOC_LIMIT	(8)
 #define READDBA_LIMIT	(2)
 
 #ifdef CONFIG_GSPI_HCI

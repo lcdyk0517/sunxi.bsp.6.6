@@ -11626,7 +11626,9 @@ void start_clnt_join(_adapter *padapter)
 		beacon_timeout = decide_wait_for_beacon_timeout(pmlmeinfo->bcn_interval);
 		set_link_timer(pmlmeext, beacon_timeout);
 		_set_timer(&padapter->mlmepriv.assoc_timer,
-			(REAUTH_TO * REAUTH_LIMIT) + (REASSOC_TO * REASSOC_LIMIT) + beacon_timeout);
+			/* Each phase has an initial transmission plus its retries. */
+			REAUTH_TO * (REAUTH_LIMIT + 1) +
+			REASSOC_TO * (REASSOC_LIMIT + 1) + beacon_timeout);
 
 #ifdef CONFIG_RTW_80211R
 		if (rtw_ft_roam(padapter)) {
